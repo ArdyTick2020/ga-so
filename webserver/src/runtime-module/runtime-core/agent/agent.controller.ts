@@ -53,6 +53,7 @@ export interface CustomModelBody {
 	contextWindow?: number;
 	maxTokens?: number;
 	reasoning?: boolean;
+	vision?: boolean;
 }
 
 /**

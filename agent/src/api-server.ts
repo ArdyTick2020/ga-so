@@ -73,9 +73,14 @@ function serializeMessages(messages: any[]): unknown[] {
 				return { role: "user", text, seq: userSeq };
 			}
 			if (m.role === "assistant") {
-				const parts = (m.content ?? []).map((c: any) =>
-					c.type === "text" ? { type: "text", text: c.text } : { type: "toolCall", name: c.name, arguments: c.arguments },
-				);
+				const parts = (m.content ?? [])
+					.map((c: any) => {
+						if (c.type === "text") return { type: "text", text: c.text };
+						if (c.type === "thinking") return { type: "thinking", text: c.thinking ?? "" };
+						if (c.type === "toolCall") return { type: "toolCall", name: c.name, arguments: c.arguments };
+						return null;
+					})
+					.filter(Boolean);
 				return { role: "assistant", parts, errorMessage: m.errorMessage ?? null };
 			}
 			if (m.role === "toolResult") {
@@ -141,6 +146,7 @@ function normalizeEntry(e: any): CustomModelEntry {
 		contextWindow: Number(e.contextWindow) > 0 ? Number(e.contextWindow) : undefined,
 		maxTokens: Number(e.maxTokens) > 0 ? Number(e.maxTokens) : undefined,
 		reasoning: !!e.reasoning,
+		vision: !!e.vision,
 	};
 }
 
@@ -208,6 +214,7 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 			name: m.name,
 			provider: m.provider,
 			custom: String(m.provider).startsWith("custom:"),
+			vision: Array.isArray(m.input) && m.input.includes("image"),
 		}));
 	}
 
@@ -228,6 +235,7 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 			case "message_update": {
 				const ame = event.assistantMessageEvent;
 				if (ame?.type === "text_delta" && ame.delta) broadcast("delta", { text: ame.delta });
+				else if (ame?.type === "thinking_delta" && ame.delta) broadcast("thinking_delta", { text: ame.delta });
 				break;
 			}
 			case "tool_execution_start": {
@@ -382,6 +390,7 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 						model: currentModelLabel(),
 						modelId: updated.id,
 						thinkingLevel: agent.state.thinkingLevel ?? "off",
+						vision: supportsVision(),
 					});
 				}
 			}
@@ -412,6 +421,7 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 						model: currentModelLabel(),
 						modelId: fallback.id,
 						thinkingLevel: agent.state.thinkingLevel ?? "off",
+						vision: supportsVision(),
 					});
 				}
 			}

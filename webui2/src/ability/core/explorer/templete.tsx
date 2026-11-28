@@ -118,6 +118,12 @@ export function ExplorerTemplete({ proxyData }: { proxyData: ExplorerProxyData }
                                 aria-selected={active}
                                 title={node.name}
                                 onClick={() => proxyData.navigate(node.key)}
+                                onContextMenu={event => {
+                                    if (!proxyData.openContextMenu) return
+                                    event.preventDefault()
+                                    event.stopPropagation()
+                                    proxyData.openContextMenu(node, event.clientX, event.clientY)
+                                }}
                             >
                                 {hasChildren ? (
                                     <span
@@ -150,6 +156,11 @@ export function ExplorerTemplete({ proxyData }: { proxyData: ExplorerProxyData }
                     }
                     role="listbox"
                     aria-label="文件夹内容"
+                    onContextMenu={event => {
+                        if (!proxyData.openContextMenu) return
+                        event.preventDefault()
+                        proxyData.openContextMenu(null, event.clientX, event.clientY)
+                    }}
                 >
                     {items.length ? (
                         items.map(item => {
@@ -167,6 +178,12 @@ export function ExplorerTemplete({ proxyData }: { proxyData: ExplorerProxyData }
                                     title={item.node.name}
                                     onClick={() => proxyData.selectItem(item.node)}
                                     onDoubleClick={() => proxyData.openItem(item.node)}
+                                    onContextMenu={event => {
+                                        if (!proxyData.openContextMenu) return
+                                        event.preventDefault()
+                                        event.stopPropagation()
+                                        proxyData.openContextMenu(item.node, event.clientX, event.clientY)
+                                    }}
                                 >
                                     <span
                                         className={

@@ -3,7 +3,12 @@ import { useAutoRef } from '@/workbench/useAutoRef'
 import { ExplorerDialog } from '@/ability/core/explorer'
 import { SettingsDialog } from '@/ability/core/settings'
 import { ContextMenuHost } from '@/components/context-menu'
-import { EDITOR_LOGO_MENU, handleExplorerConfirm, handleWorkspaceSlotSelect } from '@/ability/editor'
+import {
+    EDITOR_LOGO_MENU,
+    handleExplorerConfirm,
+    handleExplorerContextMenu,
+    handleWorkspaceSlotSelect
+} from '@/ability/editor'
 // 公共设置：模块加载即注册「模型配置」分区
 import '@/ability/core/setting_default'
 import { readWorkspaceRoots } from '@/ability/editor/request'
@@ -15,7 +20,11 @@ function App() {
     return (
         <>
             <Surface logoMenu={EDITOR_LOGO_MENU} onSelect={handleWorkspaceSlotSelect} />
-            <ExplorerDialog roots={roots} onConfirm={handleExplorerConfirm} />
+            <ExplorerDialog
+                roots={roots}
+                onConfirm={handleExplorerConfirm}
+                onContextMenu={handleExplorerContextMenu}
+            />
             <SettingsDialog />
             <ContextMenuHost />
         </>

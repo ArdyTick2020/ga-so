@@ -19,6 +19,7 @@ export interface CustomModelEntry {
 	contextWindow?: number;
 	maxTokens?: number;
 	reasoning?: boolean;
+	vision?: boolean;
 }
 
 export const CUSTOM_PROVIDER_PREFIX = "custom:";
@@ -61,7 +62,7 @@ export function buildCustomProvider(entry: CustomModelEntry) {
 		api: "openai-completions",
 		provider: providerId,
 		baseUrl: entry.baseUrl,
-		input: ["text"],
+		input: entry.vision ? ["text", "image"] : ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		reasoning: !!entry.reasoning,
 		contextWindow: entry.contextWindow ?? 65536,

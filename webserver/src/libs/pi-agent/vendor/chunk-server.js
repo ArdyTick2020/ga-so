@@ -9765,7 +9765,7 @@ function buildCustomProvider(entry) {
     api: "openai-completions",
     provider: providerId,
     baseUrl: entry.baseUrl,
-    input: ["text"],
+    input: entry.vision ? ["text", "image"] : ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     reasoning: !!entry.reasoning,
     contextWindow: entry.contextWindow ?? 65536,
@@ -10018,9 +10018,12 @@ function serializeMessages(messages) {
       return { role: "user", text, seq: userSeq };
     }
     if (m.role === "assistant") {
-      const parts = (m.content ?? []).map(
-        (c) => c.type === "text" ? { type: "text", text: c.text } : { type: "toolCall", name: c.name, arguments: c.arguments }
-      );
+      const parts = (m.content ?? []).map((c) => {
+        if (c.type === "text") return { type: "text", text: c.text };
+        if (c.type === "thinking") return { type: "thinking", text: c.thinking ?? "" };
+        if (c.type === "toolCall") return { type: "toolCall", name: c.name, arguments: c.arguments };
+        return null;
+      }).filter(Boolean);
       return { role: "assistant", parts, errorMessage: m.errorMessage ?? null };
     }
     if (m.role === "toolResult") {
@@ -10074,7 +10077,8 @@ function normalizeEntry(e) {
     apiKey: e.apiKey ? String(e.apiKey) : void 0,
     contextWindow: Number(e.contextWindow) > 0 ? Number(e.contextWindow) : void 0,
     maxTokens: Number(e.maxTokens) > 0 ? Number(e.maxTokens) : void 0,
-    reasoning: !!e.reasoning
+    reasoning: !!e.reasoning,
+    vision: !!e.vision
   };
 }
 async function createAgentApiServer(options) {
@@ -10133,7 +10137,8 @@ data: ${JSON.stringify(data)}
       id: m.id,
       name: m.name,
       provider: m.provider,
-      custom: String(m.provider).startsWith("custom:")
+      custom: String(m.provider).startsWith("custom:"),
+      vision: Array.isArray(m.input) && m.input.includes("image")
     }));
   }
   function currentModelLabel() {
@@ -10150,6 +10155,7 @@ data: ${JSON.stringify(data)}
       case "message_update": {
         const ame = event.assistantMessageEvent;
         if (ame?.type === "text_delta" && ame.delta) broadcast("delta", { text: ame.delta });
+        else if (ame?.type === "thinking_delta" && ame.delta) broadcast("thinking_delta", { text: ame.delta });
         break;
       }
       case "tool_execution_start": {
@@ -10293,7 +10299,8 @@ data: ${JSON.stringify(data)}
           broadcast("model_changed", {
             model: currentModelLabel(),
             modelId: updated.id,
-            thinkingLevel: agent.state.thinkingLevel ?? "off"
+            thinkingLevel: agent.state.thinkingLevel ?? "off",
+            vision: supportsVision()
           });
         }
       }
@@ -10322,7 +10329,8 @@ data: ${JSON.stringify(data)}
           broadcast("model_changed", {
             model: currentModelLabel(),
             modelId: fallback.id,
-            thinkingLevel: agent.state.thinkingLevel ?? "off"
+            thinkingLevel: agent.state.thinkingLevel ?? "off",
+            vision: supportsVision()
           });
         }
       }

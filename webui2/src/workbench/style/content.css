@@ -106,11 +106,15 @@
 /* 顶部横幅没有实际内容时不占位，避免空条撑出缝隙 */
 .mainland .mainland__banner:empty { display: none; }
 
-/* 内容帧：正文由外部渲染，这里只留一块可滚动的空容器 */
+/* 内容帧：正文由外部渲染，优先把高度交给内部编辑器/Diff 滚动容器 */
 .mainland .mainland__frame {
     flex: 1;
     min-height: 0;
-    overflow: auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
 }
 
 /* 欢迎空态：无页签时铺满整块内容区并居中提示 */
@@ -118,6 +122,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    overflow: auto;
+    padding: calc(16px * var(--wb-scale));
     color: var(--wb-text-color-secondary);
     font-size: var(--wb-font-size-base);
     user-select: none;

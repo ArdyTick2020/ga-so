@@ -1,16 +1,20 @@
+import { Input, message, Modal } from 'antd'
 import { explorerFacade } from '@/ability/core/explorer'
-import type { ExplorerFacade, ExplorerScope } from '@/ability/core/explorer'
+import type { ExplorerContextEvent, ExplorerFacade, ExplorerScope } from '@/ability/core/explorer'
+import { showContextMenu } from '@/components/context-menu'
+import type { ContextMenuItem } from '@/components/context-menu'
 import { sideActivityBarFacade } from '@/workbench/sidebar_action'
 import type { SideActivityBarLogoMenuFacade } from '@/workbench/sidebar_action'
-import { openEditorFile, registerReviewBar } from './editor_core_part'
+import { closeEditorFilesByPrefix, openEditorFile, registerReviewBar } from './editor_core_part'
 import { registerEditorSettings } from './editor_settings_part'
 import { openWorkspaceSidebar, restoreWorkspaceSidebar } from './editor_sidebar_part'
-import { AI_PANEL_KEY, registerAiPanel } from './editor_ai_part'
-import { refreshWorkspace } from './request'
+import { AI_PANEL_KEY, openAiPanel, registerAiPanel } from './editor_ai_part'
+import { emitReferenceToChat } from './shared/bus'
+import { createEntry, deleteEntry, findWorkspaceNode, refreshWorkspace, renameEntry } from './request'
 
 export { handleWorkspaceSlotSelect } from './editor_sidebar_part'
 
-// 模块加载即注册编辑器设置，并按上次记录的目录恢复工作区（目录取不到则不自动打开）
+// 模块加载即注册编辑器设置，并恢复上次工作区或默认展开根目录
 // AI 侧栏常驻活动栏：不依赖工作区，随时可以开聊
 registerEditorSettings()
 registerAiPanel()
@@ -26,7 +30,7 @@ void restoreWorkspaceSidebar()
 
 /**
  * 弹出资源管理器弹窗并指定显示范围：先刷新目录树，再按范围打开
- * @param scope 只看文件夹 / 只看文件
+ * @param scope 全部 / 只看文件夹 / 只看文件
  */
 function openExplorer(scope: ExplorerScope): void {
     void refreshWorkspace()
@@ -34,24 +38,237 @@ function openExplorer(scope: ExplorerScope): void {
 }
 
 /**
+ * 弹窗输入名称：供资源管理器内的新建与重命名复用
+ */
+function promptEntryName(title: string, defaultValue: string, placeholder: string): Promise<string | null> {
+    return new Promise(resolve => {
+        let current = defaultValue
+        let settled = false
+        const done = (value: string | null) => {
+            if (settled) return
+            settled = true
+            resolve(value)
+        }
+        const modal = Modal.confirm({
+            title,
+            icon: null,
+            okText: '确定',
+            cancelText: '取消',
+            content: (
+                <Input
+                    autoFocus
+                    defaultValue={defaultValue}
+                    placeholder={placeholder}
+                    onChange={event => {
+                        current = event.target.value
+                    }}
+                    onPressEnter={() => {
+                        done(current.trim())
+                        modal.destroy()
+                    }}
+                />
+            ),
+            onOk: () => done(current.trim()),
+            onCancel: () => done(null)
+        })
+    })
+}
+
+/**
+ * 资源管理器右键菜单：与左侧目录树一致，支持新建文件/文件夹、重命名、删除、打开与添加到对话
+ * @param event 资源管理器上下文事件
+ */
+export function handleExplorerContextMenu(event: ExplorerContextEvent): void {
+    const target = event.node
+    const parentKey = target
+        ? (target.kind === 'folder' ? target.key : (event.currentDir?.key ?? ''))
+        : (event.currentDir?.key ?? '')
+
+    const runCreate = async (kind: 'file' | 'folder') => {
+        if (!parentKey) return
+        const name = await promptEntryName(
+            kind === 'file' ? '新建文件' : '新建文件夹',
+            '',
+            kind === 'file' ? '输入文件名，例如 utils.ts' : '输入文件夹名称'
+        )
+        if (!name) return
+        try {
+            const created = await createEntry({ parent: parentKey, name, kind })
+            if (created.kind === 'file') {
+                await openEditorFile(created)
+                explorerFacade.close()
+            } else {
+                message.success(`已创建文件夹 ${created.name}`)
+            }
+        } catch (cause) {
+            message.error(cause instanceof Error ? cause.message : '新建失败')
+        }
+    }
+
+    const runRename = async (node: ExplorerFacade.Node) => {
+        const nextName = await promptEntryName('重命名', node.name, '输入新名称')
+        if (!nextName || nextName === node.name) return
+        try {
+            await renameEntry({ path: node.key, name: nextName })
+            closeEditorFilesByPrefix(node.key)
+            await refreshWorkspace()
+        } catch (cause) {
+            message.error(cause instanceof Error ? cause.message : '重命名失败')
+        }
+    }
+
+    const runDelete = (node: ExplorerFacade.Node) => {
+        Modal.confirm({
+            title: `删除「${node.name}」？`,
+            content: node.kind === 'file' ? '文件将从磁盘移除，此操作不可撤销。' : '目录及其下所有内容都会被删除，此操作不可撤销。',
+            okText: '删除',
+            okButtonProps: { danger: true },
+            cancelText: '取消',
+            onOk: async () => {
+                try {
+                    await deleteEntry(node.key)
+                    closeEditorFilesByPrefix(node.key)
+                    await refreshWorkspace()
+                } catch (cause) {
+                    message.error(cause instanceof Error ? cause.message : '删除失败')
+                }
+            }
+        })
+    }
+
+    const items: ContextMenuItem[] = []
+    if (target) {
+        if (target.kind === 'file') {
+            items.push({
+                key: 'exp-open',
+                label: '在编辑器打开',
+                icon: 'FileText',
+                onSelect: () => {
+                    explorerFacade.close()
+                    void openEditorFile(target)
+                }
+            })
+        } else {
+            items.push({
+                key: 'exp-enter',
+                label: '进入目录',
+                icon: 'FolderOpen',
+                onSelect: () => event.navigate(target.key)
+            })
+            items.push({
+                key: 'exp-open-ws',
+                label: '设为工作区',
+                icon: 'Folder',
+                onSelect: () => {
+                    explorerFacade.close()
+                    openWorkspaceSidebar(target)
+                }
+            })
+        }
+    }
+
+    if (parentKey) {
+        items.push(
+            {
+                key: 'exp-new-file',
+                label: '新建文件',
+                icon: 'FilePlus',
+                onSelect: () => void runCreate('file')
+            },
+            {
+                key: 'exp-new-folder',
+                label: '新建文件夹',
+                icon: 'FolderPlus',
+                onSelect: () => void runCreate('folder')
+            }
+        )
+    }
+
+    if (target) {
+        items.push(
+            { key: 'exp-div-1', divider: true },
+            {
+                key: 'exp-rename',
+                label: '重命名',
+                icon: 'Pencil',
+                onSelect: () => void runRename(target)
+            },
+            {
+                key: 'exp-delete',
+                label: '删除',
+                icon: 'Trash2',
+                danger: true,
+                onSelect: () => runDelete(target)
+            },
+            { key: 'exp-div-2', divider: true },
+            {
+                key: 'exp-chat',
+                label: '添加到对话',
+                icon: 'MessageSquarePlus',
+                onSelect: () => {
+                    emitReferenceToChat({
+                        path: target.key,
+                        name: target.name,
+                        kind: target.kind
+                    })
+                    openAiPanel()
+                    message.success(`已将「${target.name}」添加到对话`)
+                }
+            }
+        )
+    } else if (event.currentDir) {
+        const dir = event.currentDir
+        items.push(
+            { key: 'exp-div-1', divider: true },
+            {
+                key: 'exp-refresh',
+                label: '刷新',
+                icon: 'RefreshCw',
+                onSelect: () => void refreshWorkspace()
+            },
+            {
+                key: 'exp-dir-chat',
+                label: '添加当前目录到对话',
+                icon: 'MessageSquarePlus',
+                onSelect: () => {
+                    emitReferenceToChat({ path: dir.key, name: dir.name, kind: 'folder' })
+                    openAiPanel()
+                    message.success(`已将「${dir.name}」添加到对话`)
+                }
+            }
+        )
+    }
+
+    showContextMenu({ clientX: event.x, clientY: event.y }, items, target?.name ?? event.currentDir?.name)
+}
+
+/**
  * 资源管理器点「确定」：
  * - 文件范围且选中的是文件：在主内容区打开编辑器
  * - 目录范围且选中的是目录：把该目录作为工作区打开侧边栏
- * 「取消」不会走到这里，所以点击取消什么都不会发生
+ * - 全部范围：文件打开编辑器，目录设为工作区
  * @param node 当前选中 / 进入的节点
  * @param scope 弹窗的显示范围
  */
 export function handleExplorerConfirm(node: ExplorerFacade.Node, scope: ExplorerScope): void {
-    if (scope === 'file') {
-        void openEditorFile(node)
+    const resolved = findWorkspaceNode(node.key) ?? node
+    if (resolved.kind === 'file' && (scope === 'file' || scope === 'all')) {
+        void openEditorFile(resolved)
         return
     }
-    if (scope !== 'folder' || node.kind !== 'folder') return
-    openWorkspaceSidebar(node)
+    if ((scope === 'folder' || scope === 'all') && resolved.kind === 'folder') {
+        openWorkspaceSidebar(resolved)
+    }
 }
 
 /// 资源管理：同名 group 归为一组，菜单里组内顺序即数组顺序
 export const EDITOR_LOGO_MENU: SideActivityBarLogoMenuFacade.Item[] = [
+    {
+        group: '资源管理',
+        label: '资源管理器',
+        icon: 'LayoutGrid',
+        onSelect: () => openExplorer('all')
+    },
     {
         group: '资源管理',
         label: '打开工作区',

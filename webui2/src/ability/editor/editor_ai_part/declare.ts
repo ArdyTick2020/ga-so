@@ -120,6 +120,7 @@ export interface AiModelOption {
     name: string
     provider?: string
     custom?: boolean
+    vision?: boolean
 }
 
 /// 上下文搜索命中：按消息定位，点击后滚动并高亮
@@ -143,6 +144,7 @@ export interface AiChatView {
     modelId: string
     availableModels: AiModelOption[]
     thinkingLevel: string
+    vision: boolean
     references: AiFileRef[]
     selections: AiSelectionRef[]
     images: AiImageRef[]

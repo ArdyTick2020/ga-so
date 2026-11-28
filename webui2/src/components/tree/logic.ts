@@ -68,6 +68,20 @@ export function resolveSelectKey(nodes: TreeNode[], key: string, selectFirstLeaf
 }
 
 /**
+ * 查找待命名行（draft: true）的全部祖先节点 key，用于创建于折叠目录时自动展开
+ */
+function draftAncestors(nodes: TreeNode[], trail: string[] = []): string[] {
+    for (const node of nodes) {
+        if (node.draft) return trail
+        if (node.children?.length) {
+            const hit = draftAncestors(node.children, [...trail, node.key])
+            if (hit.length) return hit
+        }
+    }
+    return []
+}
+
+/**
  * 树的展开 / 选中状态与行交互
  * @param props 组件属性
  * @returns 模板所需的展开、选中状态与交互方法
@@ -80,6 +94,16 @@ export function useTreeState(props: TreeProps) {
     useEffect(() => {
         setSelectedKey(props.selectedKey ?? '')
     }, [props.selectedKey])
+
+    // 待命名行落在已折叠目录下时自动展开祖先，确保输入框可见
+    useEffect(() => {
+        const ancestors = draftAncestors(props.treeData)
+        if (!ancestors.length) return
+        setExpandedKeys(prev => {
+            const missing = ancestors.filter(key => !prev.includes(key))
+            return missing.length ? [...prev, ...missing] : prev
+        })
+    }, [props.treeData])
 
     /**
      * 切换展开状态并上抛

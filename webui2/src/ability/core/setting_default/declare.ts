@@ -40,6 +40,8 @@ export interface ModelOption {
     provider: string
     /// 是否为用户自定义模型
     custom?: boolean
+    /// 是否支持图片理解
+    vision?: boolean
 }
 
 /**
@@ -54,6 +56,7 @@ export interface CustomModelEntry {
     contextWindow?: number
     maxTokens?: number
     reasoning?: boolean
+    vision?: boolean
 }
 
 /// 模型配置快照：来自 /api/agent/state
@@ -74,6 +77,7 @@ export interface CustomModelFormValues {
     contextWindow: number
     maxTokens: number
     reasoning: boolean
+    vision: boolean
 }
 
 /// 自定义模型数值范围：与 pi-agent 的默认值对齐

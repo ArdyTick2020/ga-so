@@ -56,7 +56,7 @@ const SCOPE_HINT: Record<ExplorerScope, string> = {
  * @param props 根节点、显示范围与选中 / 打开回调
  * @returns 资源管理器节点
  */
-export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNavigate }: ExplorerProps = {}) {
+export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNavigate, onContextMenu }: ExplorerProps = {}) {
     /// 根目录 key：作为初始路径与历史起点
     const rootKey = roots[0]?.key ?? ''
 
@@ -194,6 +194,14 @@ export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNaviga
         onOpen?.(node)
     }
 
+    const openContextMenu = onContextMenu
+        ? (node: ExplorerFacade.Node | null, x: number, y: number) => {
+            if (node) selectItem(node)
+            const currentDir = findNode(roots, path) ?? roots[0] ?? null
+            onContextMenu({ node, currentDir, x, y, navigate })
+        }
+        : undefined
+
     const proxyData: ExplorerProxyData = {
         view,
         crumbs,
@@ -213,7 +221,8 @@ export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNaviga
         navigate,
         toggleNav,
         selectItem,
-        openItem
+        openItem,
+        openContextMenu
     }
 
     return <ExplorerTemplete proxyData={proxyData} />
@@ -224,7 +233,7 @@ export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNaviga
  * @param props 确认回调：取消不触发
  * @returns antd Modal 节点
  */
-export function ExplorerDialog({ roots = [], onConfirm }: ExplorerDialogProps = {}) {
+export function ExplorerDialog({ roots = [], onConfirm, onContextMenu }: ExplorerDialogProps = {}) {
     const open = useAutoRef(() => explorerFacade.isOpen())
     const scope = useAutoRef(() => explorerFacade.scope())
     /// 本次弹窗内最后一次选中 / 进入的节点：只有点「确定」才生效
@@ -273,9 +282,15 @@ export function ExplorerDialog({ roots = [], onConfirm }: ExplorerDialogProps = 
                     onSelect={node => {
                         picked.current = node
                     }}
+                    onOpen={node => {
+                        if (scope === 'folder') return
+                        explorerFacade.close()
+                        onConfirm?.(node, 'file')
+                    }}
                     onNavigate={node => {
                         picked.current = node
                     }}
+                    onContextMenu={onContextMenu}
                 />
             </div>
         </Modal>
@@ -284,6 +299,7 @@ export function ExplorerDialog({ roots = [], onConfirm }: ExplorerDialogProps = 
 
 export type {
     ExplorerApi,
+    ExplorerContextEvent,
     ExplorerDialogProps,
     ExplorerFacade,
     ExplorerItem,

@@ -1,17 +1,18 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description AI 侧栏模板：模式切换、胶囊引用、图片上传、流式消息、工具轨迹、改动卡片与上下文搜索
+ * @description AI 侧栏模板：模式切换、胶囊引用、图片上传/粘贴/拖拽、代码块应用、改动卡片与上下文搜索
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Select, Tooltip } from 'antd'
+import { message, Select, Tooltip } from 'antd'
 import { useAutoRef } from '@/workbench/useAutoRef'
 import { Lucide } from '@/components/lucide'
 import {
     applyAllChanges,
     applyChange,
+    applyCodeSnippetToEditor,
     attachImages,
     connectAgent,
     discardAllChanges,
@@ -67,10 +68,10 @@ const TOOL_LABELS: Record<string, string> = {
 /// 卡片状态对应的文案
 const CARD_STATUS: Record<AiCard['status'], string> = {
     staged: '待确认',
-    pending: '待确认',
+    pending: '待应用',
     applied: '已应用',
     discarded: '已取消',
-    reverted: '已回滚'
+    reverted: '未应用'
 }
 
 /**
@@ -94,7 +95,7 @@ function formatDuration(durationMs?: number): string {
 }
 
 /**
- * 渲染消息正文：识别代码围栏，其余内容按保留换行的纯文本展示，避免富文本注入
+ * 渲染消息正文：识别代码围栏并提供复制与「应用到编辑器」（触发顶部确认应用 / 取消应用）
  * @param props 正文
  * @returns 分段节点
  */
@@ -114,13 +115,47 @@ function MessageBody({ content }: { content: string }) {
         return parts
     }, [content])
 
+    const handleCopy = (text: string): void => {
+        void navigator.clipboard.writeText(text)
+            .then(() => message.success('已复制代码'))
+            .catch(() => message.warning('浏览器拦截了剪贴板访问'))
+    }
+
+    const handleApplyCode = (text: string): void => {
+        if (applyCodeSnippetToEditor(text)) {
+            message.info('已写入编辑器预览，请在编辑器顶部点击「确认应用」或「取消应用」')
+        } else {
+            message.warning('请先在编辑器中打开一个目标文件')
+        }
+    }
+
     return (
         <div className="ai-msg__content">
             {blocks.map((block, index) => block.code ? (
-                <pre key={index} className="ai-msg__code">
-                    {block.lang ? <span className="ai-msg__code-lang">{block.lang}</span> : null}
-                    <code>{block.text}</code>
-                </pre>
+                <div key={index} className="ai-msg__code-wrap">
+                    <div className="ai-msg__code-head">
+                        <span className="ai-msg__code-lang">{block.lang || 'code'}</span>
+                        <span className="ai-msg__code-acts">
+                            <button
+                                type="button"
+                                className="ai-msg__code-btn"
+                                title="复制代码"
+                                onClick={() => handleCopy(block.text)}
+                            >
+                                <Lucide icon="Copy" size="0.85em" /> 复制
+                            </button>
+                            <button
+                                type="button"
+                                className="ai-msg__code-btn ai-msg__code-btn--primary"
+                                title="应用到当前打开的编辑器并触发顶部二次确认"
+                                onClick={() => handleApplyCode(block.text)}
+                            >
+                                <Lucide icon="Check" size="0.85em" /> 应用
+                            </button>
+                        </span>
+                    </div>
+                    <pre className="ai-msg__code"><code>{block.text}</code></pre>
+                </div>
             ) : (
                 <span key={index} className="ai-msg__text">{block.text}</span>
             ))}
@@ -157,7 +192,7 @@ function ToolTrace({ tools }: { tools: NonNullable<AiMessage['tools']> }) {
 }
 
 /**
- * 改动卡片：文件行点击即打开 diff，行尾提供应用 / 取消
+ * 改动卡片：文件行点击即打开 diff，行尾提供应用 / 确认应用 / 取消
  * @param props 消息标识与卡片
  * @returns 卡片节点
  */
@@ -166,7 +201,8 @@ function ChangeCards({ messageId, cards }: { messageId: string; cards: AiCard[] 
     return (
         <div className="ai-cards">
             {cards.map(card => {
-                const done = card.status === 'applied' || card.status === 'discarded' || card.status === 'reverted'
+                const isApplied = card.status === 'applied'
+                const isStaged = card.status === 'staged'
                 return (
                     <div key={card.path} className="ai-card">
                         <button
@@ -181,22 +217,24 @@ function ChangeCards({ messageId, cards }: { messageId: string; cards: AiCard[] 
                             <span className="ai-card__stat ai-card__stat--del">-{card.removed}</span>
                         </button>
                         <span className={`ai-card__status ai-card__status--${card.status}`}>{CARD_STATUS[card.status]}</span>
-                        {done ? null : (
+                        {isApplied ? null : (
                             <span className="ai-card__actions">
                                 <button
                                     type="button"
                                     className="ai-card__btn"
                                     onClick={() => void applyChange(messageId, card.path)}
                                 >
-                                    应用
+                                    {isStaged ? '确认应用' : '应用'}
                                 </button>
-                                <button
-                                    type="button"
-                                    className="ai-card__btn"
-                                    onClick={() => discardChange(messageId, card.path)}
-                                >
-                                    取消
-                                </button>
+                                {isStaged || card.status === 'pending' ? (
+                                    <button
+                                        type="button"
+                                        className="ai-card__btn"
+                                        onClick={() => discardChange(messageId, card.path)}
+                                    >
+                                        取消
+                                    </button>
+                                ) : null}
                             </span>
                         )}
                     </div>
@@ -303,6 +341,7 @@ function SearchPanel() {
 export function AiChatPanel() {
     const view = useAutoRef(readAiChat)
     const [draft, setDraft] = useState('')
+    const [dragging, setDragging] = useState(false)
     const listRef = useRef<HTMLDivElement>(null)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
     const fileRef = useRef<HTMLInputElement>(null)
@@ -337,12 +376,15 @@ export function AiChatPanel() {
         if (target) target.scrollIntoView({ block: 'center', behavior: 'smooth' })
     }, [view.focusNonce, view.focusId])
 
+    const hasAttachments = view.references.length > 0 || view.selections.length > 0 || view.images.length > 0
+    const canSend = (Boolean(draft.trim()) || hasAttachments) && !view.sending
+
     /**
-     * 发送：空内容不触发，发送后清空输入
+     * 发送：支持带附件/图片空文本发送，发送后清空输入
      */
     const submit = async (): Promise<void> => {
+        if (!canSend) return
         const text = draft.trim()
-        if (!text || view.sending) return
         setDraft('')
         await sendMessage(text)
     }
@@ -351,11 +393,11 @@ export function AiChatPanel() {
      * 编辑用户消息并重新发送
      * @param message 目标用户消息
      */
-    const resendEdited = async (message: AiMessage): Promise<void> => {
-        if (!editing || editing.id !== message.id) return
+    const resendEdited = async (target: AiMessage): Promise<void> => {
+        if (!editing || editing.id !== target.id) return
         const text = editing.text
         setEditing(null)
-        await regenerateEdited(message.id, text)
+        await regenerateEdited(target.id, text)
     }
 
     /**
@@ -395,7 +437,10 @@ export function AiChatPanel() {
                     value={view.modelId || undefined}
                     placeholder={view.model || '默认模型'}
                     popupMatchSelectWidth={false}
-                    options={view.availableModels.map(item => ({ value: item.id, label: item.name }))}
+                    options={view.availableModels.map(item => ({
+                        value: item.id,
+                        label: `${item.name}${item.vision ? ' · 识图' : ''}`
+                    }))}
                     onChange={changeModel}
                     title="切换模型"
                 />
@@ -428,24 +473,27 @@ export function AiChatPanel() {
             ) : null}
 
             <div className="ai-list" ref={listRef}>
-                {view.messages.map(message => {
-                    const focused = view.focusId === message.id
+                {view.messages.map(msg => {
+                    const focused = view.focusId === msg.id
+                    const flashCls = focused && view.focusNonce
+                        ? (view.focusNonce % 2 === 0 ? 'ai-msg--flash-a' : 'ai-msg--flash-b')
+                        : ''
                     return (
                         <div
-                            key={message.id}
-                            data-message={message.id}
+                            key={msg.id}
+                            data-message={msg.id}
                             className={[
                                 'ai-msg',
-                                `ai-msg--${message.role}`,
+                                `ai-msg--${msg.role}`,
                                 focused ? 'ai-msg--focus' : '',
-                                focused && view.focusNonce ? 'ai-msg--flash' : ''
+                                flashCls
                             ].filter(Boolean).join(' ')}
                         >
-                            {message.role === 'user' ? (
+                            {msg.role === 'user' ? (
                                 <div className="ai-bubble">
-                                    {message.refs?.length ? (
+                                    {msg.refs?.length ? (
                                         <div className="ai-bubble__refs">
-                                            {message.refs.map(ref => (
+                                            {msg.refs.map(ref => (
                                                 <span key={ref.path} className="ai-bubble__ref" title={ref.path}>
                                                     <Lucide icon={ref.kind === 'folder' ? 'Folder' : 'FileText'} size="0.8em" />
                                                     {ref.name}
@@ -453,9 +501,9 @@ export function AiChatPanel() {
                                             ))}
                                         </div>
                                     ) : null}
-                                    {message.selections?.length ? (
+                                    {msg.selections?.length ? (
                                         <div className="ai-bubble__refs">
-                                            {message.selections.map(item => (
+                                            {msg.selections.map(item => (
                                                 <span key={item.id} className="ai-bubble__ref ai-bubble__ref--code" title={`${item.path}:${item.from}-${item.to}`}>
                                                     <Lucide icon="Code2" size="0.8em" />
                                                     {item.name}:{item.from}-{item.to}
@@ -463,37 +511,37 @@ export function AiChatPanel() {
                                             ))}
                                         </div>
                                     ) : null}
-                                    {message.images?.length ? (
+                                    {msg.images?.length ? (
                                         <div className="ai-bubble__images">
-                                            {message.images.map(image => (
+                                            {msg.images.map(image => (
                                                 <img key={image.id} className="ai-bubble__image" src={image.url} alt={image.name} />
                                             ))}
                                         </div>
                                     ) : null}
-                                    {editing?.id === message.id ? (
+                                    {editing?.id === msg.id ? (
                                         <div className="ai-bubble__edit">
                                             <textarea
                                                 className="ai-bubble__editor"
                                                 value={editing.text}
-                                                onChange={event => setEditing({ id: message.id, text: event.target.value })}
+                                                onChange={event => setEditing({ id: msg.id, text: event.target.value })}
                                             />
                                             <div className="ai-bubble__edit-actions">
                                                 <button type="button" className="ai-card__btn" onClick={() => setEditing(null)}>取消</button>
-                                                <button type="button" className="ai-card__btn ai-card__btn--primary" onClick={() => void resendEdited(message)}>发送</button>
+                                                <button type="button" className="ai-card__btn ai-card__btn--primary" onClick={() => void resendEdited(msg)}>发送</button>
                                             </div>
                                         </div>
                                     ) : (
-                                        <div className="ai-bubble__text">{message.content}</div>
+                                        <div className="ai-bubble__text">{msg.content}</div>
                                     )}
                                     <div className="ai-msg__meta">
-                                        <span>{formatTime(message.ts)}</span>
+                                        <span>{formatTime(msg.ts)}</span>
                                         {view.sending ? null : (
                                             <span className="ai-msg__ops">
                                                 <button
                                                     type="button"
                                                     className="ai-msg__op"
                                                     title="编辑后重新发送"
-                                                    onClick={() => setEditing({ id: message.id, text: message.content })}
+                                                    onClick={() => setEditing({ id: msg.id, text: msg.content })}
                                                 >
                                                     <Lucide icon="Pencil" size="0.8em" />
                                                 </button>
@@ -508,47 +556,47 @@ export function AiChatPanel() {
                                             <Lucide icon="Sparkles" size="0.9em" />
                                         </span>
                                         <span className="ai-reply__name">AI 助手</span>
-                                        {message.summary ? (
+                                        {msg.summary ? (
                                             <span className="ai-reply__summary">
-                                                修改 {message.summary.files} 个文件
-                                                <span className="ai-card__stat ai-card__stat--add">+{message.summary.added}</span>
-                                                <span className="ai-card__stat ai-card__stat--del">-{message.summary.removed}</span>
+                                                修改 {msg.summary.files} 个文件
+                                                <span className="ai-card__stat ai-card__stat--add">+{msg.summary.added}</span>
+                                                <span className="ai-card__stat ai-card__stat--del">-{msg.summary.removed}</span>
                                             </span>
                                         ) : null}
-                                        <span className="ai-reply__time">{formatTime(message.ts)}</span>
+                                        <span className="ai-reply__time">{formatTime(msg.ts)}</span>
                                     </div>
 
-                                    {message.thinking ? (
+                                    {msg.thinking ? (
                                         <details className="ai-thinking">
                                             <summary>思考过程</summary>
-                                            <div className="ai-thinking__body">{message.thinking}</div>
+                                            <div className="ai-thinking__body">{msg.thinking}</div>
                                         </details>
                                     ) : null}
 
-                                    <ToolTrace tools={message.tools ?? []} />
+                                    <ToolTrace tools={msg.tools ?? []} />
 
-                                    {message.content ? <MessageBody content={message.content} /> : null}
-                                    {message.streaming && !message.content ? (
+                                    {msg.content ? <MessageBody content={msg.content} /> : null}
+                                    {msg.streaming && !msg.content ? (
                                         <div className="ai-typing">
                                             <span /><span /><span />
                                         </div>
                                     ) : null}
 
-                                    <ChangeCards messageId={message.id} cards={message.cards ?? []} />
+                                    <ChangeCards messageId={msg.id} cards={msg.cards ?? []} />
 
-                                    {message.cards?.some(card => card.status === 'pending' || card.status === 'staged') ? (
+                                    {msg.cards?.some(card => card.status === 'pending' || card.status === 'staged') ? (
                                         <div className="ai-reply__acts">
                                             <button type="button" className="ai-msg__op" onClick={() => void applyAllChanges()}>
-                                                <Lucide icon="CheckCheck" size="0.85em" /> 全部应用
+                                                <Lucide icon="CheckCheck" size="0.85em" /> 确认全部应用
                                             </button>
                                             <button type="button" className="ai-msg__op" onClick={() => discardAllChanges()}>
-                                                <Lucide icon="Undo2" size="0.85em" /> 全部取消
+                                                <Lucide icon="Undo2" size="0.85em" /> 全部取消应用
                                             </button>
                                         </div>
                                     ) : null}
 
-                                    {message.failed ? (
-                                        <button type="button" className="ai-msg__op" onClick={() => void regenerateMessage(message.id)}>
+                                    {msg.failed ? (
+                                        <button type="button" className="ai-msg__op" onClick={() => void regenerateMessage(msg.id)}>
                                             <Lucide icon="RotateCcw" size="0.85em" /> 重试
                                         </button>
                                     ) : null}
@@ -559,15 +607,41 @@ export function AiChatPanel() {
                 })}
             </div>
 
-            <div className="ai-composer">
+            <div
+                className={dragging ? 'ai-composer ai-composer--drag' : 'ai-composer'}
+                onDragOver={event => {
+                    if (Array.from(event.dataTransfer.items).some(item => item.type.startsWith('image/'))) {
+                        event.preventDefault()
+                        setDragging(true)
+                    }
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={event => {
+                    setDragging(false)
+                    const files = Array.from(event.dataTransfer.files).filter(file => file.type.startsWith('image/'))
+                    if (files.length) {
+                        event.preventDefault()
+                        void attachImages(files)
+                    }
+                }}
+            >
                 <RefChips />
                 <textarea
                     ref={textareaRef}
                     className="ai-composer__input"
                     value={draft}
                     rows={1}
-                    placeholder={view.mode === 'agent' ? '让 AI 改代码…（Enter 发送，Shift+Enter 换行）' : '和 AI 讨论代码…（Enter 发送，Shift+Enter 换行）'}
+                    placeholder={view.mode === 'agent'
+                        ? '让 AI 改代码，可粘贴或拖拽图片…（Enter 发送，Shift+Enter 换行）'
+                        : '和 AI 讨论代码，可粘贴或拖拽图片…（Enter 发送，Shift+Enter 换行）'}
                     onChange={event => setDraft(event.target.value)}
+                    onPaste={event => {
+                        const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'))
+                        if (files.length) {
+                            event.preventDefault()
+                            void attachImages(files)
+                        }
+                    }}
                     onKeyDown={event => {
                         if (event.key === 'Enter' && !event.shiftKey) {
                             event.preventDefault()
@@ -576,7 +650,7 @@ export function AiChatPanel() {
                     }}
                 />
                 <div className="ai-composer__foot">
-                    <Tooltip title="上传图片（png / jpg / webp / gif，≤8MB）">
+                    <Tooltip title="上传图片（支持点击、粘贴或拖拽，png / jpg / webp / gif，≤8MB）">
                         <button
                             type="button"
                             className="ai-composer__icon"
@@ -597,8 +671,12 @@ export function AiChatPanel() {
                             event.target.value = ''
                         }}
                     />
-                    <span className="ai-composer__hint">
-                        {view.mode === 'agent' ? '改动会暂存，确认后生效' : '只读模式，不会改动文件'}
+                    <span className="ai-composer__hint" title={!view.vision && view.images.length ? '当前模型未启用识图（Vision），可在设置中开启或切换识图模型' : undefined}>
+                        {!view.vision && view.images.length
+                            ? '当前模型未启用识图，将以图片路径发送'
+                            : view.mode === 'agent'
+                                ? '改动会暂存，确认后生效'
+                                : '只读模式，不会改动文件'}
                     </span>
                     {view.sending ? (
                         <button type="button" className="ai-composer__send ai-composer__send--stop" onClick={() => void stopRun()}>
@@ -610,7 +688,7 @@ export function AiChatPanel() {
                             type="button"
                             className="ai-composer__send"
                             onClick={() => void submit()}
-                            disabled={!draft.trim()}
+                            disabled={!canSend}
                         >
                             <Lucide icon="ArrowUp" size="0.9em" />
                             发送

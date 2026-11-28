@@ -77,6 +77,10 @@ export function SideActivityBarTemplete({ proxyData, refs }: SideActivityBarTemp
     }, [proxyData.logoMenuOpen])
 
     const gesture: LogoGesture = {
+        onClick: () => {
+            if (!proxyData.logoMenuGroups.length) return
+            proxyData.setLogoMenuOpen(!proxyData.logoMenuOpen)
+        },
         onContextMenu: event => {
             // 没有菜单数据就不接管右键，保留浏览器默认菜单
             if (!proxyData.logoMenuGroups.length) return
@@ -125,8 +129,9 @@ export function SideActivityBarTemplete({ proxyData, refs }: SideActivityBarTemp
     )
 }
 
-/// logo 上的手势：右键与长按都只负责开菜单，定位交给 antd
+/// logo 上的手势：左键点击 / 右键 / 长按都只负责开合菜单，定位交给 antd
 interface LogoGesture {
+    onClick: (event: ReactMouseEvent<HTMLDivElement>) => void
     onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void
     onTouchStart: (event: ReactTouchEvent<HTMLDivElement>) => void
     onTouchMove: (event: ReactTouchEvent<HTMLDivElement>) => void

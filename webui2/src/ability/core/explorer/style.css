@@ -23,6 +23,7 @@
 .explorer__toolbar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: var(--wb-space-sm);
     flex: 0 0 auto;
     padding: var(--wb-space-xs) var(--wb-space-md);
@@ -106,8 +107,8 @@
     display: flex;
     align-items: center;
     gap: var(--wb-space-xs);
-    flex: 0 0 auto;
-    width: calc(200px * var(--wb-scale));
+    flex: 0 1 calc(200px * var(--wb-scale));
+    min-width: calc(110px * var(--wb-scale));
     height: var(--wb-control-lg);
     padding-inline: var(--wb-space-sm);
     border: var(--wb-border-width) solid var(--wb-border-color);

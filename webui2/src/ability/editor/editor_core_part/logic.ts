@@ -31,6 +31,9 @@ const AUTO_SAVE_DELAY = 500
 /// 自动保存定时器：按文档 key 分开，切换文件时互不影响
 const saveTimers = new Map<string, number>()
 
+/// 取消暂存回滚原文时屏蔽一次 autoSave，避免触发 PUT 与删除新建文件竞态
+const suppressAutoSave = new Set<string>()
+
 /// 已挂载的编辑器视图：只有激活文档会挂载，应用 AI 改动时若视图在则直接替换
 const views = new Map<string, EditorView>()
 
@@ -163,8 +166,8 @@ export function writeDraft(docKey: string, text: string): void {
     }
 
     clearSaveTimer(docKey)
-    // AI 待确认改动未落定前不自动保存，避免「取消」失效
-    if (stagedEdits.has(docKey)) return
+    // AI 待确认改动未落定或正在回滚时不自动保存，避免「取消」失效或与删文件竞态
+    if (stagedEdits.has(docKey) || suppressAutoSave.has(docKey)) return
     if (!readSettings().editor.autoSave) return
     const timer = window.setTimeout(() => {
         saveTimers.delete(docKey)
@@ -180,9 +183,11 @@ export function writeDraft(docKey: string, text: string): void {
 export function dropDraft(docKey: string): void {
     clearSaveTimer(docKey)
     const draft = drafts.get(docKey)
-    // 有待确认改动时不自动保存，避免把未确认的文本写进文件
+    // 有待确认改动或正在回滚时不自动保存，避免把未确认文本写进文件
     const onDiscard = stagedDiscard.get(docKey)
-    if (!stagedEdits.has(docKey) && draft?.dirty && readSettings().editor.autoSave) void saveDraft(docKey)
+    if (!stagedEdits.has(docKey) && !suppressAutoSave.has(docKey) && draft?.dirty && readSettings().editor.autoSave) {
+        void saveDraft(docKey)
+    }
     drafts.delete(docKey)
     // 页签关闭后不再保留该文档的待确认改动，并通知面板标记为已放弃
     if (forgetStagedEdit(docKey)) {
@@ -255,6 +260,54 @@ export function applyEditorText(docKey: string, text: string): void {
  */
 export function closeEditorFile(docKey: string): void {
     ContentRegistry.close?.(docKey)
+    ContentRegistry.close?.(`diff:${docKey}`)
+}
+
+/**
+ * 按路径前缀关闭所有受影响的编辑器与 diff 页签（目录删除 / 重命名时使用）
+ * @param prefixPath 目录或文件 key
+ */
+export function closeEditorFilesByPrefix(prefixPath: string): void {
+    const keys = new Set<string>([
+        prefixPath,
+        ...drafts.keys(),
+        ...stagedEdits.keys()
+    ])
+    for (const key of keys) {
+        if (key === prefixPath || key.startsWith(`${prefixPath}/`)) {
+            closeEditorFile(key)
+        }
+    }
+}
+
+/**
+ * 将 AI 回复中的代码片段应用到当前激活的编辑器页签并进入二次确认态：
+ * 若当前编辑器有选区则替换选区，否则替换全文，并在编辑器顶部显示「确认应用 / 取消应用」
+ * @param code 要应用的代码文本
+ * @returns 是否成功暂存
+ */
+export function stageCodeToActiveEditor(code: string): boolean {
+    if (!activeDoc) return false
+    const key = activeDoc.key
+    const title = activeDoc.name
+    const view = views.get(key)
+    const currentText = view ? view.state.doc.toString() : readDraft(key)
+    let after = code
+    if (view) {
+        const sel = view.state.selection.main
+        if (!sel.empty) {
+            after = currentText.slice(0, sel.from) + code + currentText.slice(sel.to)
+        }
+    }
+    const existing = stagedEdits.get(key)
+    stageEditorText({
+        path: key,
+        title,
+        before: existing?.before ?? currentText,
+        after
+    })
+    ContentRegistry.activate?.(key)
+    return true
 }
 
 /**
@@ -281,6 +334,7 @@ export interface StagedEdit {
     title: string
     before: string
     after: string
+    wasDirty?: boolean
 }
 
 /// 暂存改动所需的入参
@@ -382,12 +436,14 @@ export function discardAllStagedEdits(): number {
  */
 export function stageEditorText(input: StagedEditInput): void {
     const previous = stagedEdits.get(input.path)
+    const wasDirty = previous ? !!previous.wasDirty : Boolean(drafts.get(input.path)?.dirty)
     stagedEdits.set(input.path, {
         path: input.path,
         title: input.title,
         // 同一文件再次改动时保留最初的基线，取消可回到本轮 AI 之前
         before: previous?.before ?? input.before ?? readDraft(input.path),
-        after: input.after
+        after: input.after,
+        wasDirty
     })
     if (input.onApply) stagedApply.set(input.path, input.onApply)
     if (input.onDiscard) stagedDiscard.set(input.path, input.onDiscard)
@@ -407,12 +463,13 @@ export async function applyStagedEdit(path: string): Promise<void> {
     const done = stagedApply.get(path)
     stagedApply.delete(path)
     stagedDiscard.delete(path)
+    ContentRegistry.close?.(`diff:${path}`)
     bumpStaged()
     done?.()
 }
 
 /**
- * 取消待确认改动：恢复暂存前的文本并通知面板
+ * 取消待确认改动：恢复暂存前的文本并通知面板，同时禁止触发竞态自动保存
  * @param path 文档 key
  */
 export function discardStagedEdit(path: string): void {
@@ -422,7 +479,25 @@ export function discardStagedEdit(path: string): void {
     const done = stagedDiscard.get(path)
     stagedApply.delete(path)
     stagedDiscard.delete(path)
-    applyEditorText(path, edit.before)
+
+    suppressAutoSave.add(path)
+    clearSaveTimer(path)
+    try {
+        applyEditorText(path, edit.before)
+        if (!edit.wasDirty) {
+            const draft = drafts.get(path)
+            if (draft) {
+                draft.text = edit.before
+                draft.dirty = false
+            }
+            ContentRegistry.update?.(path, { dirty: false })
+        }
+    } finally {
+        clearSaveTimer(path)
+        suppressAutoSave.delete(path)
+    }
+
+    ContentRegistry.close?.(`diff:${path}`)
     bumpStaged()
     done?.()
 }

@@ -159,10 +159,18 @@ export class AgentService implements OnApplicationBootstrap, OnApplicationShutdo
 		return parsed as T;
 	}
 
-	/** SSE 透传：子进程的 text/event-stream 直接写回浏览器 */
+	/** SSE 透传：子进程的 text/event-stream 直接写回浏览器，附带心跳保活防止 Node 默认超时断开 */
 	async pipeEvents(res: Response): Promise<void> {
 		await this.ensureReady();
 		await new Promise<void>((resolve) => {
+			res.socket?.setTimeout(0);
+			let heartbeat: NodeJS.Timeout | null = null;
+			const stopHeartbeat = () => {
+				if (heartbeat) {
+					clearInterval(heartbeat);
+					heartbeat = null;
+				}
+			};
 			const upstream = http.get(
 				{ host: "127.0.0.1", port: this.config.agentPort, path: "/api/events", headers: { Accept: "text/event-stream" } },
 				(incoming) => {
@@ -173,18 +181,25 @@ export class AgentService implements OnApplicationBootstrap, OnApplicationShutdo
 						"X-Accel-Buffering": "no",
 					});
 					res.flushHeaders();
+					heartbeat = setInterval(() => {
+						if (!res.writableEnded) res.write(": ping\n\n");
+					}, 25_000);
+					heartbeat.unref();
 					incoming.pipe(res);
 					incoming.on("end", () => {
+						stopHeartbeat();
 						res.end();
 						resolve();
 					});
 					incoming.on("error", () => {
+						stopHeartbeat();
 						res.end();
 						resolve();
 					});
 				},
 			);
 			upstream.on("error", (err) => {
+				stopHeartbeat();
 				if (!res.headersSent) {
 					res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
 				}
@@ -193,6 +208,7 @@ export class AgentService implements OnApplicationBootstrap, OnApplicationShutdo
 				resolve();
 			});
 			res.on("close", () => {
+				stopHeartbeat();
 				upstream.destroy();
 				resolve();
 			});

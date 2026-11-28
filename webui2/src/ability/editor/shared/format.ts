@@ -74,16 +74,17 @@ export function canFormat(ext?: string): boolean {
  * 格式化文本
  * @param text 原始文本
  * @param ext 扩展名（不带点）
+ * @param preserveTrailingNewline 是否保留原文本结尾换行形态（局部格式化选区时避免强行多插空行）
  * @returns 格式化结果
  */
-export async function formatText(text: string, ext?: string): Promise<string> {
+export async function formatText(text: string, ext?: string, preserveTrailingNewline = false): Promise<string> {
     const config = PARSER_BY_EXT[(ext ?? '').toLowerCase()]
     if (!config) throw new Error(`暂不支持格式化 .${ext || '未知'} 文件`)
     const [prettier, plugin] = await Promise.all([
         import('prettier/standalone'),
         loadPlugin(config.plugin)
     ])
-    return prettier.format(text, {
+    const formatted = await prettier.format(text, {
         parser: config.parser,
         plugins: [plugin as Plugin],
         printWidth: 120,
@@ -94,4 +95,8 @@ export async function formatText(text: string, ext?: string): Promise<string> {
         trailingComma: 'none',
         endOfLine: 'lf'
     })
+    if (preserveTrailingNewline && !text.endsWith('\n') && formatted.endsWith('\n')) {
+        return formatted.slice(0, -1)
+    }
+    return formatted
 }
