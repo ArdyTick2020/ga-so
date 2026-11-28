@@ -1,0 +1,53 @@
+/*---------------------------------------------
+ * 工作区目录树容器：字号 / 配色交给 components/tree
+ *----------------------------------------------*/
+
+.workspace-tree {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+}
+
+/*---------------------------------------------
+ * 文件右键菜单：跟随光标定位，遮罩负责点击外部关闭
+ *----------------------------------------------*/
+.workspace-menu__mask {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+}
+
+.workspace-menu {
+    position: fixed;
+    z-index: 1001;
+    min-width: calc(150px * var(--wb-scale));
+    padding: calc(4px * var(--wb-scale));
+    border: var(--wb-border-width) solid var(--wb-border-color);
+    border-radius: var(--wb-radius-md);
+    background: var(--wb-page-bg);
+    box-shadow: 0 calc(6px * var(--wb-scale)) calc(20px * var(--wb-scale)) rgb(0 0 0 / 18%);
+}
+
+.workspace-menu__item {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: calc(6px * var(--wb-scale));
+    padding: calc(5px * var(--wb-scale)) calc(8px * var(--wb-scale));
+    border: 0;
+    border-radius: var(--wb-radius-sm);
+    background: transparent;
+    color: var(--wb-text-color);
+    font-family: inherit;
+    font-size: var(--wb-font-size-sm);
+    text-align: left;
+    cursor: pointer;
+}
+
+.workspace-menu__item:hover {
+    background: var(--wb-hover-bg);
+}
+
+.workspace-menu__item svg {
+    flex-shrink: 0;
+}

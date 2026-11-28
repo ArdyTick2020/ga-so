@@ -1,0 +1,22 @@
+/*---------------------------------------------
+ * MiSans 字体：只保留正文 400 与强调 600 两个字重
+ * 其余字重由浏览器在 400 / 600 之间就近匹配，产物从 10 个 woff2 降到 2 个，首屏体积显著下降
+ *----------------------------------------------*/
+
+/* Regular 400 */
+@font-face {
+    font-family: 'MiSans';
+    src: url('./MiSans-Regular.woff2') format('woff2');
+    font-weight: 300 450;
+    font-style: normal;
+    font-display: swap;
+}
+
+/* Semibold 600 */
+@font-face {
+    font-family: 'MiSans';
+    src: url('./MiSans-Semibold.woff2') format('woff2');
+    font-weight: 451 700;
+    font-style: normal;
+    font-display: swap;
+}

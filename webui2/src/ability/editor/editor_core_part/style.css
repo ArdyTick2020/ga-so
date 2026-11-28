@@ -1,0 +1,369 @@
+/*--------------------------------------------
+ * @author lyf
+ * @since 2026-11-22
+ * @description 编辑器容器：铺满正文帧，滚动交给 CodeMirror
+ * @copyright (c) 2026 ArdyStudio 保留所有设计权利
+ *---------------------------------------------*/
+
+/* 编辑器外壳：顶部可插入 AI 确认条，下方铺满 CodeMirror */
+.editor-core-shell {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+}
+
+.editor-core-shell .editor-core {
+    flex: 1 1 auto;
+    height: auto;
+}
+
+/* AI 待确认改动浮条：应用 / 取消 */
+.editor-core__stage {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(12px * var(--wb-scale));
+    padding: calc(6px * var(--wb-scale)) calc(12px * var(--wb-scale));
+    font-size: calc(12px * var(--wb-scale));
+    color: var(--wb-text-color);
+    background: color-mix(in srgb, var(--wb-color-focus) 10%, var(--wb-page-bg));
+    border-bottom: var(--wb-border-width) solid var(--wb-border-color);
+}
+
+.editor-core__stage-label {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(6px * var(--wb-scale));
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.editor-core__stage-actions {
+    display: inline-flex;
+    flex: none;
+    gap: calc(8px * var(--wb-scale));
+}
+
+.editor-core__stage-btn {
+    padding: calc(3px * var(--wb-scale)) calc(10px * var(--wb-scale));
+    font-size: calc(12px * var(--wb-scale));
+    color: var(--wb-text-color);
+    background: transparent;
+    border: var(--wb-border-width) solid var(--wb-border-color);
+    border-radius: calc(4px * var(--wb-scale));
+    cursor: pointer;
+}
+
+.editor-core__stage-btn:hover {
+    background: var(--wb-hover-bg);
+}
+
+.editor-core__stage-btn--primary {
+    color: #fff;
+    background: var(--wb-color-focus);
+    border-color: transparent;
+}
+
+.editor-core__stage-btn--primary:hover {
+    background: color-mix(in srgb, var(--wb-color-focus) 84%, #000);
+}
+
+.editor-core {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--wb-page-bg);
+
+    /* 语法高亮配色：IntelliJ IDEA Light */
+    --idea-keyword: #0033b3;
+    --idea-string: #067d17;
+    --idea-number: #1750eb;
+    --idea-comment: #8c8c8c;
+    --idea-escape: #0033b3;
+    --idea-function: #00627a;
+    --idea-type: var(--wb-text-color);
+    --idea-tag: #0033b3;
+    --idea-attribute: #174ad4;
+    --idea-property: #871094;
+    --idea-annotation: #9e880d;
+    --idea-link: #00627a;
+    --idea-operator: var(--wb-text-color);
+}
+
+/* 暗色：IntelliJ IDEA Darcula */
+.dark .editor-core {
+    --idea-keyword: #cc7832;
+    --idea-string: #6a8759;
+    --idea-number: #6897bb;
+    --idea-comment: #808080;
+    --idea-escape: #cc7832;
+    --idea-function: #ffc66d;
+    --idea-type: var(--wb-text-color);
+    --idea-tag: #e8bf6a;
+    --idea-attribute: #bababa;
+    --idea-property: #9876aa;
+    --idea-annotation: #bbb529;
+    --idea-link: #287bde;
+    --idea-operator: var(--wb-text-color);
+}
+
+.editor-core .cm-editor {
+    width: 100%;
+    height: 100%;
+}
+
+/* 正文左右内边距：文字不贴面板边框；超长行保持单行，由横向滚动查看 */
+.editor-core .cm-content {
+    padding-left: calc(8px * var(--wb-scale));
+    padding-right: calc(8px * var(--wb-scale));
+    white-space: pre;
+}
+
+/* 开启「自动换行」时解除单行约束，交给 CodeMirror 的 cm-lineWrapping 折行 */
+.editor-core .cm-content.cm-lineWrapping {
+    white-space: pre-wrap;
+}
+
+/*--------------------------------------------
+ * 内联 diff：新增行整行绿底绿字，删除行红底红字，行号槽显示 +/-
+ *--------------------------------------------*/
+.editor-core {
+    --wb-diff-add-bg: #e6ffec;
+    --wb-diff-add-text: #1a7f37;
+    --wb-diff-add-strong: #abf2bc;
+    --wb-diff-del-bg: #ffecec;
+    --wb-diff-del-text: #cf222e;
+    --wb-diff-del-strong: #ffc1c0;
+}
+
+.dark .editor-core {
+    --wb-diff-add-bg: rgba(46, 160, 67, 0.16);
+    --wb-diff-add-text: #56d364;
+    --wb-diff-add-strong: rgba(46, 160, 67, 0.32);
+    --wb-diff-del-bg: rgba(248, 81, 73, 0.16);
+    --wb-diff-del-text: #ff7b72;
+    --wb-diff-del-strong: rgba(248, 81, 73, 0.3);
+}
+
+/* 新增行：背景与文字同时变色，语法高亮也不能盖住 */
+.editor-core .cm-diff-add {
+    background: var(--wb-diff-add-bg);
+}
+
+.editor-core .cm-diff-add,
+.editor-core .cm-diff-add span {
+    color: var(--wb-diff-add-text) !important;
+}
+
+/* 行号槽的 + / - 标记 */
+.editor-core .cm-diff-gutter .cm-diff-sign {
+    display: inline-block;
+    width: 100%;
+    font-weight: 700;
+    text-align: center;
+}
+
+.editor-core .cm-diff-sign--add {
+    color: var(--wb-diff-add-text);
+}
+
+.editor-core .cm-diff-sign--del {
+    color: var(--wb-diff-del-text);
+}
+
+/* 删除行：以块组件补在锚点后，保留原始行内容 */
+.editor-core .cm-diff-del-block {
+    margin: calc(2px * var(--wb-scale)) 0;
+    background: var(--wb-diff-del-bg);
+    border-left: calc(2px * var(--wb-scale)) solid var(--wb-diff-del-text);
+}
+
+.editor-core .cm-diff-del-line {
+    display: flex;
+    gap: calc(6px * var(--wb-scale));
+    padding-left: calc(4px * var(--wb-scale));
+    font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+    line-height: 1.65;
+    white-space: pre;
+}
+
+.editor-core .cm-diff-del-sign {
+    flex: none;
+    color: var(--wb-diff-del-text);
+    font-weight: 700;
+}
+
+.editor-core .cm-diff-del-text {
+    color: var(--wb-diff-del-text);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in srgb, var(--wb-diff-del-text) 55%, transparent);
+}
+
+/*--------------------------------------------
+ * Diff 页签：原文 / AI 改动后并排对照
+ *--------------------------------------------*/
+.diff-view {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    background: var(--wb-page-bg);
+    font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+    font-size: calc(12px * var(--wb-scale));
+}
+
+.diff-view__head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(12px * var(--wb-scale));
+    padding: calc(8px * var(--wb-scale)) calc(12px * var(--wb-scale));
+    border-bottom: var(--wb-border-width) solid var(--wb-border-color);
+}
+
+.diff-view__title {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(8px * var(--wb-scale));
+    min-width: 0;
+    color: var(--wb-text-color);
+}
+
+.diff-view__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.diff-view__stat {
+    flex: none;
+    padding: 0 calc(6px * var(--wb-scale));
+    border-radius: calc(4px * var(--wb-scale));
+    font-size: calc(11px * var(--wb-scale));
+}
+
+.diff-view__stat--add {
+    color: #1a7f37;
+    background: rgba(46, 160, 67, 0.12);
+}
+
+.diff-view__stat--del {
+    color: #cf222e;
+    background: rgba(248, 81, 73, 0.12);
+}
+
+.diff-view__legend {
+    display: inline-flex;
+    flex: none;
+    gap: calc(8px * var(--wb-scale));
+    font-size: calc(11px * var(--wb-scale));
+}
+
+.diff-view__legend-item {
+    padding: calc(2px * var(--wb-scale)) calc(6px * var(--wb-scale));
+    border-radius: calc(4px * var(--wb-scale));
+    color: var(--wb-text-color-secondary);
+}
+
+.diff-view__legend-item--before {
+    background: rgba(248, 81, 73, 0.1);
+}
+
+.diff-view__legend-item--after {
+    background: rgba(46, 160, 67, 0.12);
+}
+
+.diff-view__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+}
+
+.diff-view__columns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--wb-panel-tone, var(--wb-page-bg));
+    border-bottom: var(--wb-border-width) solid var(--wb-border-color);
+}
+
+.diff-view__column-head {
+    padding: calc(4px * var(--wb-scale)) calc(8px * var(--wb-scale));
+    font-size: calc(11px * var(--wb-scale));
+    color: var(--wb-text-color-secondary);
+}
+
+.diff-view__rows {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.diff-view__row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border-bottom: 1px solid color-mix(in srgb, var(--wb-border-color) 50%, transparent);
+}
+
+.diff-view__cell {
+    display: flex;
+    min-width: 0;
+    padding: calc(1px * var(--wb-scale)) 0;
+    white-space: pre;
+}
+
+.diff-view__cell--add {
+    background: var(--wb-diff-add-bg, rgba(46, 160, 67, 0.14));
+}
+
+.diff-view__cell--add .diff-view__text,
+.diff-view__cell--add .diff-view__no {
+    color: var(--wb-diff-add-text, #1a7f37);
+}
+
+.diff-view__cell--del {
+    background: var(--wb-diff-del-bg, rgba(248, 81, 73, 0.14));
+}
+
+.diff-view__cell--del .diff-view__text,
+.diff-view__cell--del .diff-view__no {
+    color: var(--wb-diff-del-text, #cf222e);
+}
+
+.diff-view__cell--empty {
+    background: color-mix(in srgb, var(--wb-text-color) 3%, transparent);
+}
+
+.diff-view__no {
+    flex: none;
+    width: calc(44px * var(--wb-scale));
+    padding-right: calc(8px * var(--wb-scale));
+    text-align: right;
+    color: var(--wb-text-color-secondary);
+    user-select: none;
+}
+
+.diff-view__text {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--wb-text-color);
+}
+
+.diff-view__more,
+.diff-view__empty {
+    padding: calc(12px * var(--wb-scale));
+    color: var(--wb-text-color-secondary);
+    font-family: var(--wb-font-family, inherit);
+    text-align: center;
+}

@@ -1,0 +1,224 @@
+/**--------------------------------------------
+ * @author lyf
+ * @since 2026-11-22
+ * @description 工作区侧边栏模板：目录树 + 右键增删改查 + 添加到对话
+ * @copyright (c) 2026 ArdyStudio 保留所有设计权利
+ *---------------------------------------------*/
+
+import { useState } from 'react'
+import type { MouseEvent as ReactMouseEvent } from 'react'
+import { message, Modal } from 'antd'
+import { useAutoRef } from '@/workbench/useAutoRef'
+import { Tree } from '@/components/tree'
+import type { TreeNode } from '@/components/tree'
+import { showContextMenu } from '@/components/context-menu'
+import type { ContextMenuItem } from '@/components/context-menu'
+import { emitReferenceToChat } from '../shared/bus'
+import { closeEditorFile, openEditorFile } from '../editor_core_part'
+import { createEntry, deleteEntry, refreshWorkspace, renameEntry } from '../request'
+import {
+    beginWorkspaceCreate,
+    cancelWorkspaceCreate,
+    findWorkspaceNode,
+    isWorkspaceNameTaken,
+    readWorkspaceDraft,
+    readWorkspaceRoot,
+    toTreeData,
+    writeWorkspaceSelection
+} from './logic'
+import './style.css'
+
+/**
+ * 双击树节点：命中文件时在主内容区打开编辑器，目录不处理
+ * @param node 被双击的树节点
+ */
+function handleDoubleClick(node: TreeNode): void {
+    if (!node.isFile) return
+    const hit = findWorkspaceNode(node.key)
+    if (hit) openEditorFile(hit)
+}
+
+/**
+ * 提交待命名行：空名取消，重名保留输入行（边框已标红），成功后选中新建节点
+ * @param name 输入的名称
+ */
+async function handleCreate(name: string): Promise<void> {
+    const value = name.trim()
+    const draft = readWorkspaceDraft()
+    if (!draft) return
+    if (!value) {
+        cancelWorkspaceCreate()
+        return
+    }
+    if (isWorkspaceNameTaken(value)) return
+    try {
+        const node = await createEntry({ parent: draft.parentKey, name: value, kind: draft.kind })
+        cancelWorkspaceCreate()
+        writeWorkspaceSelection(node.key)
+        if (node.kind === 'file') void openEditorFile(node)
+    } catch (cause) {
+        message.error(cause instanceof Error ? cause.message : '新建失败')
+        cancelWorkspaceCreate()
+    }
+}
+
+/**
+ * 拷到剪贴板的路径文本：key 去掉工作区根的虚拟层级，得到人能直接用的相对路径
+ * @param key 节点 key
+ * @returns 相对路径
+ */
+function displayPath(key: string): string {
+    const root = readWorkspaceRoot()
+    return root && key.startsWith(`${root.key}/`) ? key.slice(root.key.length + 1) : key
+}
+
+/**
+ * 工作区目录树：根目录变化时整棵树重建，右键支持新建 / 重命名 / 删除 / 带进对话
+ * @returns 目录树节点
+ */
+export function WorkspaceTree() {
+    /// 渲染期读取根目录与待命名行：确认新目录 / 新建操作后自动重建
+    const root = useAutoRef(() => readWorkspaceRoot())
+    const draft = useAutoRef(() => readWorkspaceDraft())
+    /// 正在重命名的节点
+    const [editingKey, setEditingKey] = useState('')
+    if (!root) return null
+
+    /**
+     * 重命名：成功后关闭旧页签并刷新目录树，旧 key 不再可用
+     * @param key 节点 key
+     * @param name 新名称
+     */
+    const commitRename = async (key: string, name: string): Promise<void> => {
+        const value = name.trim()
+        setEditingKey('')
+        if (!value || value === (findWorkspaceNode(key)?.name ?? '')) return
+        try {
+            await renameEntry({ path: key, name: value })
+            closeEditorFile(key)
+            await refreshWorkspace()
+        } catch (cause) {
+            message.error(cause instanceof Error ? cause.message : '重命名失败')
+        }
+    }
+
+    /**
+     * 删除：二次确认后移除节点（目录连同子项），并关闭受影响的页签
+     * @param node 树节点
+     */
+    const removeNode = (node: TreeNode): void => {
+        Modal.confirm({
+            title: `删除「${node.label}」？`,
+            content: node.isFile ? '文件将从磁盘移除，此操作不可撤销。' : '目录及其下所有内容都会被删除，此操作不可撤销。',
+            okText: '删除',
+            okButtonProps: { danger: true },
+            cancelText: '取消',
+            onOk: async () => {
+                try {
+                    await deleteEntry(node.key)
+                    closeEditorFile(node.key)
+                    await refreshWorkspace()
+                } catch (cause) {
+                    message.error(cause instanceof Error ? cause.message : '删除失败')
+                }
+            }
+        })
+    }
+
+    /**
+     * 右键菜单：文件与目录都可用，精简为生产常用项
+     * @param node 树节点
+     * @param event 鼠标事件
+     */
+    const openMenu = (node: TreeNode, event: ReactMouseEvent): void => {
+        event.preventDefault()
+        event.stopPropagation()
+        writeWorkspaceSelection(node.key)
+
+        const items: ContextMenuItem[] = [
+            ...(node.isFile ? [{
+                key: 'open',
+                label: '打开',
+                icon: 'FileText',
+                onSelect: () => {
+                    const hit = findWorkspaceNode(node.key)
+                    if (hit) void openEditorFile(hit)
+                }
+            }] : []),
+            {
+                key: 'new-file',
+                label: '新建文件',
+                icon: 'FilePlus',
+                onSelect: () => {
+                    writeWorkspaceSelection(node.key)
+                    beginWorkspaceCreate('file')
+                }
+            },
+            {
+                key: 'new-folder',
+                label: '新建文件夹',
+                icon: 'FolderPlus',
+                onSelect: () => {
+                    writeWorkspaceSelection(node.key)
+                    beginWorkspaceCreate('folder')
+                }
+            },
+            { key: 'divider-1', divider: true },
+            {
+                key: 'rename',
+                label: '重命名',
+                icon: 'Pencil',
+                shortcut: 'F2',
+                onSelect: () => setEditingKey(node.key)
+            },
+            {
+                key: 'delete',
+                label: '删除',
+                icon: 'Trash2',
+                danger: true,
+                onSelect: () => removeNode(node)
+            },
+            { key: 'divider-2', divider: true },
+            {
+                key: 'copy-path',
+                label: '复制相对路径',
+                icon: 'Copy',
+                onSelect: () => {
+                    void navigator.clipboard.writeText(displayPath(node.key))
+                        .then(() => message.success('已复制路径'))
+                        .catch(() => message.warning('浏览器拦截了剪贴板访问'))
+                }
+            },
+            {
+                key: 'add-to-chat',
+                label: '添加到对话',
+                icon: 'MessageSquarePlus',
+                onSelect: () => emitReferenceToChat({
+                    path: node.key,
+                    name: node.label,
+                    kind: node.isFile ? 'file' : 'folder'
+                })
+            }
+        ]
+
+        showContextMenu(event, items, node.label)
+    }
+
+    return (
+        <div className="workspace-tree">
+            <Tree
+                key={root.key}
+                treeData={[toTreeData(root, draft)]}
+                editingKey={editingKey}
+                draftValidate={name => !name.trim() || !isWorkspaceNameTaken(name)}
+                onCreateCommit={name => void handleCreate(name)}
+                onCreateCancel={() => cancelWorkspaceCreate()}
+                onEditCommit={(key, name) => void commitRename(key, name)}
+                onEditCancel={() => setEditingKey('')}
+                onSelect={key => writeWorkspaceSelection(key)}
+                onDoubleClick={handleDoubleClick}
+                onContextMenu={openMenu}
+            />
+        </div>
+    )
+}

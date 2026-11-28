@@ -1,0 +1,87 @@
+/*--------------------------------------------
+ * @author lyf
+ * @since 2026-11-25
+ * @description 右键菜单样式：卡片底色、紧凑行高、危险操作红色
+ *---------------------------------------------*/
+
+.wb-context-menu {
+    position: fixed;
+    min-width: calc(176px * var(--wb-scale, 1));
+    max-width: calc(320px * var(--wb-scale, 1));
+    padding: calc(4px * var(--wb-scale, 1));
+    background: var(--wb-card-bg, #fff);
+    border: var(--wb-border-width, 1px) solid var(--wb-border-color, #e5e5e5);
+    border-radius: calc(6px * var(--wb-scale, 1));
+    box-shadow: 0 calc(8px * var(--wb-scale, 1)) calc(24px * var(--wb-scale, 1)) rgba(0, 0, 0, 0.16);
+    font-size: calc(12px * var(--wb-scale, 1));
+    color: var(--wb-text-color, #1f2329);
+    user-select: none;
+}
+
+.wb-context-menu__title {
+    padding: calc(4px * var(--wb-scale, 1)) calc(8px * var(--wb-scale, 1)) calc(6px * var(--wb-scale, 1));
+    font-size: calc(11px * var(--wb-scale, 1));
+    color: var(--wb-text-color-secondary, #8a8f99);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.wb-context-menu__item {
+    display: flex;
+    align-items: center;
+    gap: calc(8px * var(--wb-scale, 1));
+    width: 100%;
+    height: calc(28px * var(--wb-scale, 1));
+    padding: 0 calc(8px * var(--wb-scale, 1));
+    color: inherit;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    border-radius: calc(4px * var(--wb-scale, 1));
+    cursor: pointer;
+}
+
+.wb-context-menu__item:hover {
+    background: var(--wb-hover-bg, #f2f3f5);
+}
+
+.wb-context-menu__item--danger {
+    color: var(--wb-color-error, #d92d20);
+}
+
+.wb-context-menu__item--disabled {
+    color: var(--wb-text-color-secondary, #8a8f99);
+    cursor: not-allowed;
+    opacity: 0.6;
+}
+
+.wb-context-menu__icon {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: calc(16px * var(--wb-scale, 1));
+    color: currentColor;
+    opacity: 0.9;
+}
+
+.wb-context-menu__label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.wb-context-menu__shortcut {
+    flex: none;
+    font-size: calc(11px * var(--wb-scale, 1));
+    color: var(--wb-text-color-secondary, #8a8f99);
+}
+
+.wb-context-menu__divider {
+    height: 1px;
+    margin: calc(4px * var(--wb-scale, 1)) calc(6px * var(--wb-scale, 1));
+    background: var(--wb-border-color, #e5e5e5);
+}

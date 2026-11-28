@@ -1,0 +1,1332 @@
+/**--------------------------------------------
+ * @author lyf
+ * @since 2026-11-22
+ * @description AI 侧栏逻辑：pi-agent SSE 流式对话、只读 / 可写模式、改动暂存、引用胶囊与上下文搜索
+ * @copyright (c) 2026 ArdyStudio 保留所有设计权利
+ *---------------------------------------------*/
+
+import { onRef } from '@/utils'
+import { ContentRegistry } from '@/workbench/content'
+import { get, post } from '@/ability/core/request'
+import {
+    deleteEntry,
+    findWorkspaceNode,
+    readFileContent,
+    readWorkspace,
+    refreshWorkspace,
+    writeFileContent
+} from '../request'
+import {
+    applyStagedEdit,
+    closeDiffTab,
+    closeEditorFile,
+    discardStagedEdit,
+    openDiffTab,
+    openEditorFile,
+    readStagedEdits,
+    stageEditorText
+} from '../editor_core_part'
+import { diffLines, diffStat } from '../shared/diff'
+import type {
+    AiCard,
+    AiChatView,
+    AiFileRef,
+    AiImageRef,
+    AiMessage,
+    AiMode,
+    AiModelOption,
+    AiSearchHit,
+    AiSelectionRef,
+    ChangeStatus
+} from './declare'
+
+/// 模式存储键：下次打开沿用上次选择
+const MODE_KEY = 'ardy.workbench.ai-mode'
+
+/// 会改动文件的工具：执行前记录原文件，执行后回收改动
+const WRITE_TOOLS = new Set(['write', 'edit'])
+
+/// 单次消息最多携带的图片数
+const MAX_IMAGES = 6
+
+/// 单张图片来源上限：8MB，与后端一致
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+/// 搜索命中上限：过多会拖慢面板
+const MAX_HITS = 30
+
+/// 会话状态
+interface AiState {
+    messages: AiMessage[]
+    sending: boolean
+    busy: boolean
+    mode: AiMode
+    connected: boolean
+    error: string
+    confirm: string
+    model: string
+    modelId: string
+    availableModels: AiModelOption[]
+    thinkingLevel: string
+    references: AiFileRef[]
+    selections: AiSelectionRef[]
+    images: AiImageRef[]
+    uploading: boolean
+    searchOpen: boolean
+    searchQuery: string
+    searchHits: AiSearchHit[]
+    focusId: string
+    focusNonce: number
+    vision: boolean
+    cwd: string
+    revision: number
+}
+
+/// /api/agent/state 的关键字段
+interface AgentState {
+    model?: string
+    modelId?: string
+    availableModels?: AiModelOption[]
+    thinkingLevel?: string
+    busy?: boolean
+    cwd?: string
+    vision?: boolean
+    messages?: Array<{ role?: string; seq?: number }>
+}
+
+/// SSE 事件负载
+interface EventPayload {
+    text?: string
+    toolName?: string
+    args?: Record<string, unknown>
+    /** 写类工具执行前原文，由 agent 同步附带 */
+    before?: string
+    exists?: boolean
+    isError?: boolean
+    durationMs?: number
+    messages?: Array<{ role?: string; seq?: number }>
+    model?: string
+    modelId?: string
+    thinkingLevel?: string
+    availableModels?: AiModelOption[]
+    vision?: boolean
+    message?: string
+}
+
+/// 欢迎语：一句话说清能力与两种模式
+const WELCOME: AiMessage = {
+    id: 'welcome',
+    role: 'assistant',
+    content: '我是你的编码助手。可以读取工作区代码与图片，直接改文件并给出 diff。Agent 模式会暂存改动，等你确认应用；Chat 模式只讨论、不改文件。',
+    ts: Date.now()
+}
+
+/**
+ * 读取上次使用的模式
+ * @returns 模式，缺省为 agent
+ */
+const restoreMode = (): AiMode => {
+    try {
+        return window.localStorage.getItem(MODE_KEY) === 'chat' ? 'chat' : 'agent'
+    } catch {
+        return 'agent'
+    }
+}
+
+/// 会话状态：改属性即触发订阅，revision 驱动模板重渲
+const state = (onRef<AiState>({
+    messages: [WELCOME],
+    sending: false,
+    busy: false,
+    mode: restoreMode(),
+    connected: false,
+    error: '',
+    confirm: '',
+    model: '',
+    modelId: '',
+    availableModels: [],
+    thinkingLevel: 'off',
+    references: [],
+    selections: [],
+    images: [],
+    uploading: false,
+    searchOpen: false,
+    searchQuery: '',
+    searchHits: [],
+    focusId: '',
+    focusNonce: 0,
+    vision: false,
+    cwd: '',
+    revision: 0
+}) as unknown as { toJSON(): AiState }).toJSON()
+
+/**
+ * 自增版本号：所有写操作结束后调用一次即可刷新面板
+ */
+const bump = (): void => {
+    state.revision += 1
+}
+
+/**
+ * 生成消息标识
+ * @returns 唯一标识
+ */
+const nextId = (): string => `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+
+/// 当前轮助手消息 id：delta / 工具事件都往这里写
+let activeAssistant = ''
+
+/// 本地会话开始前，服务端已有的用户消息数：用于推算撤回序号
+let baseUserSeq = 0
+
+/// 是否已与服务端同步过一次基础状态
+let baseReady = false
+
+/// 状态同步中的请求：并发调用只发一次
+let loading: Promise<void> | null = null
+
+/// SSE 连接
+let source: EventSource | null = null
+
+/// 写工具执行前的内容快照：key → 原文
+const beforeText = new Map<string, string>()
+
+/// 写工具执行前文件是否存在：新建文件取消时用于删除
+const beforeExists = new Map<string, boolean>()
+
+/// 正在执行的写工具：tool_end 只带工具名，靠栈回溯目标文件
+const runningWrites: Array<{ name: string; key: string }> = []
+
+/// 本轮被写工具改过的文件
+const touchedKeys = new Set<string>()
+
+/// 事件处理队列：文件快照读取是异步的，串行执行保证顺序
+let workQueue: Promise<void> = Promise.resolve()
+
+/**
+ * 顺序执行事件处理
+ * @param task 处理函数
+ */
+function enqueue(task: () => Promise<void> | void): void {
+    workQueue = workQueue.then(task).catch((error) => {
+        state.error = error instanceof Error ? error.message : String(error)
+        bump()
+    })
+}
+
+/**
+ * 读取当前对话模式
+ * @returns agent 或 chat
+ */
+export function readAiMode(): AiMode {
+    return state.mode
+}
+
+/**
+ * 切换对话模式并持久化：同时通知后端换工具集
+ * @param mode 目标模式
+ */
+export function setAiMode(mode: AiMode): void {
+    if (state.mode === mode) return
+    state.mode = mode
+    try {
+        window.localStorage.setItem(MODE_KEY, mode)
+    } catch {
+        // 隐私模式下写入失败不影响本次切换
+    }
+    bump()
+    void post('/agent/mode', { mode }).catch(() => {
+        // 运行中切换失败会在下一轮 prompt 里再次下发，这里不打扰用户
+    })
+}
+
+/**
+ * 把模型返回的路径换算成工作区节点 key
+ * 绝对路径需落在工作区内，相对路径按 agent 工作目录解析
+ * @param raw 工具参数里的路径
+ * @returns 节点 key，无法换算为 null
+ */
+function toKey(raw: unknown): string | null {
+    if (typeof raw !== 'string' || !raw) return null
+    const workspace = readWorkspace()
+    const rootKey = workspace?.rootKey || workspace?.tree?.key || ''
+    if (!rootKey) return null
+
+    const cwd = state.cwd.replace(/\\/g, '/').replace(/\/+$/, '')
+    let target = raw.replace(/\\/g, '/')
+    if (cwd && (target === cwd || target.startsWith(`${cwd}/`))) {
+        const rel = target.slice(cwd.length).replace(/^\/+/, '')
+        return rel ? `${rootKey}/${rel}` : rootKey
+    }
+    // 工作区之外的绝对路径不参与拦截
+    if (/^(?:[a-zA-Z]:\/|\/)/.test(target)) return null
+    target = target.replace(/^\.\//, '').replace(/^\/+/, '')
+    return target ? `${rootKey}/${target}` : rootKey
+}
+
+/**
+ * 工作区 key 换算成发给 agent 的相对路径：key 以虚拟根开头，工具按 cwd 读取
+ * @param key 工作区文件 key
+ * @returns 相对工作区根的路径
+ */
+function refPromptPath(key: string): string {
+    const workspace = readWorkspace()
+    const rootKey = workspace?.rootKey || workspace?.tree?.key || ''
+    return rootKey && key.startsWith(`${rootKey}/`) ? key.slice(rootKey.length + 1) : key
+}
+
+/**
+ * 工具的一行摘要：优先展示文件名或命令
+ * @param name 工具名
+ * @param args 工具参数
+ * @returns 摘要文本
+ */
+function toolSummary(name: string, args: Record<string, unknown>): string {
+    if (name === 'bash' && typeof args.command === 'string') return args.command
+    if (typeof args.path === 'string') {
+        const key = toKey(args.path)
+        return key ? key.split('/').pop() || key : args.path
+    }
+    if (typeof args.query === 'string') return args.query
+    return ''
+}
+
+/**
+ * 清空本轮拦截状态
+ */
+function resetCapture(): void {
+    beforeText.clear()
+    beforeExists.clear()
+    runningWrites.length = 0
+    touchedKeys.clear()
+}
+
+/**
+ * 找到当前轮的助手消息，没有就新建
+ * @returns 助手消息
+ */
+function ensureActive(): AiMessage {
+    const message = state.messages.find(item => item.id === activeAssistant)
+    if (message) return message
+    const created: AiMessage = {
+        id: nextId(),
+        role: 'assistant',
+        content: '',
+        ts: Date.now(),
+        streaming: true,
+        tools: []
+    }
+    state.messages.push(created)
+    activeAssistant = created.id
+    return created
+}
+
+/**
+ * 追加一条用户消息：按服务端历史推算 seq
+ * @param text 用户输入
+ * @param meta 本条的引用与图片
+ */
+function pushUser(
+    text: string,
+    meta: { refs?: AiFileRef[]; selections?: AiSelectionRef[]; images?: AiImageRef[] }
+): void {
+    const count = state.messages.filter(item => item.role === 'user').length
+    state.messages.push({
+        id: nextId(),
+        role: 'user',
+        content: text,
+        ts: Date.now(),
+        seq: baseUserSeq + count,
+        ...(meta.refs?.length ? { refs: meta.refs } : {}),
+        ...(meta.selections?.length ? { selections: meta.selections } : {}),
+        ...(meta.images?.length ? { images: meta.images } : {})
+    })
+}
+
+/**
+ * 新建当前轮的助手消息
+ */
+function startAssistant(): void {
+    const created: AiMessage = {
+        id: nextId(),
+        role: 'assistant',
+        content: '',
+        ts: Date.now(),
+        streaming: true,
+        tools: []
+    }
+    state.messages.push(created)
+    activeAssistant = created.id
+}
+
+/**
+ * 丢弃被移除消息遗留的待确认改动：编辑器回到改动前
+ * @param removed 将被移除的消息
+ */
+function dropCards(removed: AiMessage[]): void {
+    removed.forEach(message => {
+        message.cards?.forEach(card => {
+            if (card.status === 'staged') discardStagedEdit(card.path)
+        })
+    })
+}
+
+/**
+ * 把服务端的用户消息序号同步到本地消息
+ * @param serverMessages 服务端序列化消息
+ */
+function syncSeq(serverMessages: Array<{ role?: string; seq?: number }>): void {
+    const seqs = serverMessages
+        .filter(item => item && item.role === 'user' && Number.isInteger(item.seq))
+        .map(item => Number(item.seq))
+    const locals = state.messages.filter(item => item.role === 'user')
+    const offset = seqs.length - locals.length
+    if (offset < 0) return
+    locals.forEach((local, index) => {
+        local.seq = seqs[offset + index]
+    })
+}
+
+/**
+ * 更新某张改动卡片的状态
+ * @param messageId 消息标识
+ * @param path 文件 key
+ * @param status 新状态
+ */
+function setCardStatus(messageId: string, path: string, status: ChangeStatus): void {
+    const card = state.messages.find(item => item.id === messageId)?.cards?.find(item => item.path === path)
+    if (card) card.status = status
+    bump()
+}
+
+/**
+ * 把服务端状态写进面板
+ * @param info /api/agent/state 返回值
+ */
+function applyState(info: AgentState): void {
+    if (typeof info.model === 'string') state.model = info.model
+    if (typeof info.modelId === 'string') state.modelId = info.modelId
+    if (Array.isArray(info.availableModels)) state.availableModels = info.availableModels
+    if (typeof info.thinkingLevel === 'string') state.thinkingLevel = info.thinkingLevel
+    if (typeof info.cwd === 'string') state.cwd = info.cwd
+    if (typeof info.vision === 'boolean') state.vision = info.vision
+    state.busy = !!info.busy
+    if (!baseReady) {
+        baseUserSeq = Array.isArray(info.messages)
+            ? info.messages.filter(item => item && item.role === 'user').length
+            : 0
+        baseReady = true
+    }
+    bump()
+}
+
+/**
+ * 同步基础状态：模型列表、工作区根与历史序号
+ */
+export async function ensureState(): Promise<void> {
+    if (baseReady) return
+    if (loading) return loading
+    loading = (async () => {
+        try {
+            const info = await get<AgentState>('/agent/state')
+            applyState(info)
+            // 工作区根用于把工具路径换算成节点 key：没有则补拉一次
+            if (!readWorkspace()) {
+                await refreshWorkspace()
+                bump()
+            }
+        } catch (error) {
+            state.error = error instanceof Error ? error.message : '读取 AI 状态失败'
+            bump()
+        } finally {
+            loading = null
+        }
+    })()
+    return loading
+}
+
+/**
+ * 取消新建文件的改动：关闭页签并删除文件，避免工作区残留
+ * @param key 文件 key
+ * @param created 是否为本次新建
+ */
+async function removeCreatedFile(key: string, created: boolean): Promise<void> {
+    if (!created) return
+    try {
+        closeEditorFile(key)
+        await deleteEntry(key)
+    } catch {
+        // 文件已不存在或仍在占用时忽略
+    }
+    await refreshWorkspace()
+}
+
+/**
+ * 把服务端广播出的改动回滚到磁盘，并在 Agent 模式下暂存进编辑器
+ * @param messageId 当前轮助手消息 id
+ */
+async function settleWrites(messageId: string): Promise<void> {
+    const keys = [...touchedKeys]
+    touchedKeys.clear()
+    runningWrites.length = 0
+    if (!keys.length) {
+        beforeText.clear()
+        beforeExists.clear()
+        return
+    }
+
+    await refreshWorkspace()
+    const mode = state.mode
+    const message = state.messages.find(item => item.id === messageId)
+    const cards: AiCard[] = []
+
+    for (const key of keys) {
+        const before = beforeText.get(key) ?? ''
+        const existed = beforeExists.get(key) ?? true
+        beforeText.delete(key)
+        beforeExists.delete(key)
+        let after = ''
+        try {
+            after = (await readFileContent(key)).content
+        } catch {
+            after = ''
+        }
+        if (after === before) continue
+
+        // 磁盘立即回滚：改动只保留在编辑器缓冲区或卡片里；新建文件直接删掉
+        try {
+            // 新建文件保留空占位以便编辑器打开；取消时再由 onDiscard 删除
+            await writeFileContent(key, existed ? before : '')
+        } catch {
+            // 回滚失败不阻断展示，卡片仍可用于应用 / 取消
+        }
+
+        const stat = diffStat(before, after)
+        const card: AiCard = {
+            path: key,
+            title: key.split('/').pop() || key,
+            before,
+            after,
+            diff: diffLines(before, after),
+            status: mode === 'agent' ? 'pending' : 'reverted',
+            created: !existed,
+            added: stat.added,
+            removed: stat.removed
+        }
+
+        if (mode === 'agent') {
+            let node = findWorkspaceNode(key)
+            if (!node) {
+                await refreshWorkspace()
+                node = findWorkspaceNode(key)
+            }
+            if (node) {
+                await openEditorFile(node)
+                ContentRegistry.activate?.(key)
+                stageEditorText({
+                    path: key,
+                    title: node.name,
+                    before,
+                    after,
+                    onApply: () => setCardStatus(messageId, key, 'applied'),
+                    onDiscard: () => {
+                        void removeCreatedFile(key, !existed)
+                        setCardStatus(messageId, key, 'discarded')
+                    }
+                })
+                card.status = 'staged'
+            }
+        }
+        cards.push(card)
+    }
+
+    if (message && cards.length) {
+        message.cards = [...(message.cards ?? []), ...cards]
+        message.summary = {
+            files: message.cards.length,
+            added: message.cards.reduce((sum, card) => sum + card.added, 0),
+            removed: message.cards.reduce((sum, card) => sum + card.removed, 0)
+        }
+    }
+    bump()
+}
+
+/// 处理 turn_start
+function onTurnStart(): void {
+    enqueue(() => {
+        state.busy = true
+        state.sending = true
+        state.error = ''
+        ensureActive().streaming = true
+        bump()
+    })
+}
+
+/// 处理 delta
+function onDelta(payload: EventPayload): void {
+    const text = typeof payload.text === 'string' ? payload.text : ''
+    if (!text) return
+    enqueue(() => {
+        const message = ensureActive()
+        message.content += text
+        message.streaming = true
+        bump()
+    })
+}
+
+/// 处理 thinking_delta：推理模型的思考过程，单独存一份供折叠展示
+function onThinking(payload: EventPayload): void {
+    const text = typeof payload.text === 'string' ? payload.text : ''
+    if (!text) return
+    enqueue(() => {
+        const message = ensureActive()
+        message.thinking = (message.thinking ?? '') + text
+        message.streaming = true
+        bump()
+    })
+}
+
+/// 处理 tool_start：写工具先抓取执行前原文
+function onToolStart(payload: EventPayload): void {
+    const name = String(payload.toolName ?? '')
+    const args = payload.args && typeof payload.args === 'object' ? payload.args : {}
+    enqueue(async () => {
+        const message = ensureActive()
+        message.tools = [...(message.tools ?? []), {
+            id: nextId(),
+            name,
+            summary: toolSummary(name, args),
+            status: 'running'
+        }]
+        bump()
+
+        if (!WRITE_TOOLS.has(name)) return
+        const key = toKey(args.path)
+        if (!key) return
+        if (!beforeText.has(key)) {
+            // 优先使用 agent 在执行前同步抓取的原文，避免异步读取时文件已被写掉
+            if (typeof payload.before === 'string') {
+                beforeText.set(key, payload.before)
+                beforeExists.set(key, payload.exists !== false)
+            } else {
+                try {
+                    beforeText.set(key, (await readFileContent(key)).content)
+                    beforeExists.set(key, true)
+                } catch {
+                    // 文件尚不存在：按空内容记录，取消时删除
+                    beforeText.set(key, '')
+                    beforeExists.set(key, false)
+                }
+            }
+        }
+        runningWrites.push({ name, key })
+    })
+}
+
+/// 处理 tool_end：标记工具结果并登记改动文件
+function onToolEnd(payload: EventPayload): void {
+    const name = String(payload.toolName ?? '')
+    const isError = !!payload.isError
+    const durationMs = Number(payload.durationMs ?? 0)
+    enqueue(() => {
+        const message = state.messages.find(item => item.id === activeAssistant)
+        const tool = message?.tools?.slice().reverse().find(item => item.name === name && item.status === 'running')
+        if (tool) {
+            tool.status = isError ? 'error' : 'done'
+            tool.durationMs = durationMs
+        }
+        if (WRITE_TOOLS.has(name)) {
+            for (let i = runningWrites.length - 1; i >= 0; i -= 1) {
+                if (runningWrites[i].name !== name) continue
+                const [item] = runningWrites.splice(i, 1)
+                if (!isError) touchedKeys.add(item.key)
+                break
+            }
+        }
+        bump()
+    })
+}
+
+/// 处理 turn_end：把服务端序号同步到本地用户消息
+function onTurnEnd(payload: EventPayload): void {
+    if (!Array.isArray(payload.messages)) return
+    enqueue(() => {
+        syncSeq(payload.messages ?? [])
+        bump()
+    })
+}
+
+/// 处理 agent_end：收尾本轮
+function onAgentEnd(): void {
+    enqueue(async () => {
+        const message = state.messages.find(item => item.id === activeAssistant)
+        if (message) message.streaming = false
+        bump()
+
+        const messageId = activeAssistant
+        activeAssistant = ''
+        // 先回收本轮写文件，再放开输入框，避免用户中途发送打乱快照
+        await settleWrites(messageId)
+        dropEmpty()
+        state.sending = false
+        state.busy = false
+        bump()
+    })
+}
+
+/// 处理 agent_error：展示错误并收尾
+function onAgentError(payload: EventPayload): void {
+    const text = String(payload.message ?? '模型调用失败')
+    enqueue(async () => {
+        state.error = text
+        const message = state.messages.find(item => item.id === activeAssistant)
+        if (message) {
+            message.streaming = false
+            message.failed = true
+            if (!message.content) message.content = `请求失败：${text}`
+        }
+        bump()
+
+        const messageId = activeAssistant
+        activeAssistant = ''
+        await settleWrites(messageId)
+        dropEmpty()
+        state.sending = false
+        state.busy = false
+        bump()
+    })
+}
+
+/// 处理 model_changed
+function onModelChanged(payload: EventPayload): void {
+    if (typeof payload.model === 'string') state.model = payload.model
+    if (typeof payload.modelId === 'string') state.modelId = payload.modelId
+    if (typeof payload.thinkingLevel === 'string') state.thinkingLevel = payload.thinkingLevel
+    if (typeof payload.vision === 'boolean') state.vision = payload.vision
+    bump()
+}
+
+/// 处理 models_changed
+function onModelsChanged(payload: EventPayload): void {
+    if (Array.isArray(payload.availableModels)) state.availableModels = payload.availableModels
+    bump()
+}
+
+/// 处理 mode_changed：后端切换后同步本地开关
+function onModeChanged(payload: EventPayload): void {
+    const mode = (payload as unknown as { agentMode?: string }).agentMode
+    if (mode !== 'chat' && mode !== 'agent') return
+    state.mode = mode
+    bump()
+}
+
+/// 处理 confirm_request：目录信任确认
+function onConfirmRequest(payload: EventPayload): void {
+    state.confirm = String(payload.message ?? '是否信任当前目录并继续？')
+    bump()
+}
+
+/**
+ * 移除没有任何内容的空助手消息
+ */
+function dropEmpty(): void {
+    const last = state.messages[state.messages.length - 1]
+    if (!last || last.role !== 'assistant' || last.id === 'welcome') return
+    if (last.content || last.thinking || last.tools?.length || last.cards?.length || last.failed) return
+    state.messages.pop()
+}
+
+/**
+ * 建立 SSE 连接：只连一次，后续复用
+ */
+export function connectAgent(): void {
+    if (source) return
+    const stream = new EventSource('/api/agent/events')
+    source = stream
+
+    stream.onopen = () => {
+        state.connected = true
+        bump()
+    }
+    stream.onerror = () => {
+        state.connected = false
+        bump()
+    }
+
+    const listen = (name: string, handler: (payload: EventPayload) => void): void => {
+        stream.addEventListener(name, (event) => {
+            let payload: EventPayload = {}
+            try {
+                payload = JSON.parse((event as MessageEvent).data) as EventPayload
+            } catch {
+                payload = {}
+            }
+            handler(payload)
+        })
+    }
+
+    listen('hello', () => {
+        state.connected = true
+        bump()
+    })
+    listen('turn_start', onTurnStart)
+    listen('delta', onDelta)
+    listen('thinking_delta', onThinking)
+    listen('tool_start', onToolStart)
+    listen('tool_end', onToolEnd)
+    listen('turn_end', onTurnEnd)
+    listen('agent_end', onAgentEnd)
+    listen('agent_error', onAgentError)
+    listen('model_changed', onModelChanged)
+    listen('models_changed', onModelsChanged)
+    listen('mode_changed', onModeChanged)
+    listen('confirm_request', onConfirmRequest)
+}
+
+/**
+ * 组装发给模型的提示词：引用只给路径，代码片段给代码块，图片给相对路径
+ * @param text 用户输入
+ * @param refs 文件 / 目录引用
+ * @param selections 代码片段引用
+ * @param images 图片引用
+ * @returns 完整提示词
+ */
+function buildPrompt(text: string, refs: AiFileRef[], selections: AiSelectionRef[], images: AiImageRef[]): string {
+    const parts: string[] = []
+    if (refs.length) {
+        parts.push(`请参考以下${refs.some(item => item.kind === 'folder') ? '文件与目录' : '文件'}（需要时用 read 工具读取）：\n${refs.map(item => `- ${refPromptPath(item.path)}${item.kind === 'folder' ? '/' : ''}`).join('\n')}`)
+    }
+    if (selections.length) {
+        parts.push(`用户框选了以下代码：\n${selections.map(item => `\`\`\`${item.name.split('.').pop() ?? ''}\n// ${refPromptPath(item.path)}:${item.from}-${item.to}\n${item.code}\n\`\`\``).join('\n')}`)
+    }
+    if (images.length) {
+        parts.push(`用户上传了 ${images.length} 张图片：\n${images.map(item => `- ${item.path}`).join('\n')}`)
+    }
+    parts.push(text)
+    return parts.join('\n\n')
+}
+
+/**
+ * 发送消息：交给 pi-agent，回复通过 SSE 流式回来
+ * @param message 用户输入
+ */
+export async function sendMessage(message: string): Promise<void> {
+    const text = message.trim()
+    if (!text || state.sending || state.busy) return
+    const refs = [...state.references]
+    const selections = [...state.selections]
+    const images = [...state.images]
+    const prompt = buildPrompt(text, refs, selections, images)
+
+    connectAgent()
+    await ensureState()
+    resetCapture()
+    pushUser(text, { refs, selections, images })
+    state.references = []
+    state.selections = []
+    state.images = []
+    startAssistant()
+    state.sending = true
+    state.error = ''
+    bump()
+
+    try {
+        await post('/agent/prompt', {
+            text: prompt,
+            mode: state.mode,
+            imagePaths: images.map(item => item.path),
+            // 视觉模型才带二进制；纯文本模型由后端降级为路径说明，避免无谓的大请求
+            images: state.vision
+                ? images.map(item => ({
+                    data: item.dataUrl.split(',')[1] ?? '',
+                    mimeType: item.dataUrl.slice(5, item.dataUrl.indexOf(';'))
+                }))
+                : []
+        })
+    } catch (error) {
+        failRun(error)
+    }
+}
+
+/**
+ * 停止当前一轮：通知 agent 中断，收尾仍走 agent_end
+ */
+export async function stopRun(): Promise<void> {
+    if (!state.sending && !state.busy) return
+    try {
+        await post('/agent/abort', {})
+    } catch (error) {
+        state.error = error instanceof Error ? error.message : '停止失败'
+        bump()
+    }
+}
+
+/**
+ * 引用文件或目录到输入框：胶囊只显示名称
+ * @param path 工作区节点 key
+ * @param name 显示名，缺省取路径末段
+ * @param kind 节点类型，缺省为文件
+ */
+export function addReference(path: string, name?: string, kind: 'file' | 'folder' = 'file'): void {
+    if (!path || state.references.some(item => item.path === path)) return
+    state.references = [...state.references, {
+        path,
+        name: name || path.split('/').pop() || path,
+        kind
+    }]
+    bump()
+}
+
+/**
+ * 移除已引用的文件
+ * @param path 工作区文件 key
+ */
+export function removeReference(path: string): void {
+    state.references = state.references.filter(item => item.path !== path)
+    bump()
+}
+
+/**
+ * 添加编辑器框选的代码片段
+ * @param input 片段信息
+ */
+export function addSelectionRef(input: { path: string; name: string; from: number; to: number; code: string }): void {
+    const trimmed = input.code.replace(/\s+$/, '')
+    if (!trimmed.trim()) return
+    const exists = state.selections.some(item => item.path === input.path && item.from === input.from && item.to === input.to)
+    if (exists) return
+    const selection: AiSelectionRef = {
+        id: nextId(),
+        path: input.path,
+        name: input.name || input.path.split('/').pop() || input.path,
+        from: input.from,
+        to: input.to,
+        code: trimmed
+    }
+    state.selections = [...state.selections, selection]
+    bump()
+}
+
+/**
+ * 移除代码片段引用
+ * @param id 片段标识
+ */
+export function removeSelection(id: string): void {
+    state.selections = state.selections.filter(item => item.id !== id)
+    bump()
+}
+
+/**
+ * 读取文件为 dataURL
+ * @param file 图片文件
+ * @returns dataURL
+ */
+function readAsDataUrl(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ''))
+        reader.onerror = () => reject(new Error('读取图片失败'))
+        reader.readAsDataURL(file)
+    })
+}
+
+/**
+ * 上传图片：校验类型与体积后落盘，成功后加入待发送列表
+ * @param files 文件选择器给出的文件
+ * @returns 是否至少成功一张
+ */
+export async function attachImages(files: FileList | File[]): Promise<boolean> {
+    const list = Array.from(files)
+    if (!list.length) return false
+    if (state.images.length + list.length > MAX_IMAGES) {
+        state.error = `一条消息最多 ${MAX_IMAGES} 张图片`
+        bump()
+        return false
+    }
+    state.uploading = true
+    bump()
+    let added = 0
+
+    for (const file of list) {
+        if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+            state.error = `不支持的图片类型：${file.name}`
+            continue
+        }
+        if (file.size > MAX_IMAGE_BYTES) {
+            state.error = `图片超过 8MB：${file.name}`
+            continue
+        }
+        try {
+            const dataUrl = await readAsDataUrl(file)
+            const result = await post<{ path: string; url: string; name: string; size: number }>('/upload', {
+                name: file.name,
+                dataUrl
+            })
+            state.images = [...state.images, {
+                id: nextId(),
+                name: file.name,
+                path: result.path,
+                url: result.url,
+                dataUrl,
+                size: result.size
+            }]
+            added += 1
+        } catch (error) {
+            state.error = error instanceof Error ? error.message : `上传失败：${file.name}`
+        }
+    }
+
+    state.uploading = false
+    bump()
+    return added > 0
+}
+
+/**
+ * 移除待发送图片
+ * @param id 图片标识
+ */
+export function removeImage(id: string): void {
+    state.images = state.images.filter(item => item.id !== id)
+    bump()
+}
+
+/**
+ * 请求失败：就地标记当前助手消息
+ * @param error 错误
+ */
+function failRun(error: unknown): void {
+    const text = error instanceof Error ? error.message : String(error)
+    state.sending = false
+    state.busy = false
+    state.error = text
+    const message = state.messages.find(item => item.id === activeAssistant)
+    if (message) {
+        message.streaming = false
+        message.failed = true
+        message.content = message.content || `请求失败：${text}`
+    }
+    activeAssistant = ''
+    bump()
+}
+
+/**
+ * 重新生成：撤回该条助手回复及之后的内容，按上一条用户输入重发
+ * @param messageId 助手消息标识
+ */
+export async function regenerateMessage(messageId: string): Promise<void> {
+    if (state.sending || state.busy) return
+    const index = state.messages.findIndex(item => item.id === messageId)
+    if (index < 1) return
+    if (state.messages[index].role !== 'assistant') return
+    let userIndex = index - 1
+    while (userIndex >= 0 && state.messages[userIndex].role !== 'user') userIndex -= 1
+    if (userIndex < 0) return
+
+    await ensureState()
+    const user = state.messages[userIndex]
+    const seq = typeof user.seq === 'number' ? user.seq : 0
+    dropCards(state.messages.slice(userIndex + 1))
+    state.messages.splice(userIndex + 1)
+    resetCapture()
+    startAssistant()
+    state.sending = true
+    state.error = ''
+    bump()
+    try {
+        await post('/agent/rewind', { seq, text: user.content, mode: state.mode })
+    } catch (error) {
+        failRun(error)
+    }
+}
+
+/**
+ * 编辑后重新生成：撤回该条用户消息，按新内容重发
+ * @param messageId 用户消息标识
+ * @param content 编辑后的正文
+ */
+export async function regenerateEdited(messageId: string, content: string): Promise<void> {
+    if (state.sending || state.busy) return
+    const text = content.trim()
+    if (!text) return
+    const index = state.messages.findIndex(item => item.id === messageId)
+    if (index < 0) return
+    const user = state.messages[index]
+    if (user.role !== 'user') return
+
+    await ensureState()
+    const seq = typeof user.seq === 'number' ? user.seq : 0
+    dropCards(state.messages.slice(index + 1))
+    state.messages.splice(index + 1)
+    user.content = text
+    user.ts = Date.now()
+    resetCapture()
+    startAssistant()
+    state.sending = true
+    state.error = ''
+    bump()
+    try {
+        await post('/agent/rewind', { seq, text, mode: state.mode })
+    } catch (error) {
+        failRun(error)
+    }
+}
+
+/**
+ * 找到卡片对应的最新前后文本：优先待确认版本，其次卡片记录
+ * @param path 文件 key
+ * @param card 卡片
+ * @returns 前后文本
+ */
+function resolveCardText(path: string, card: AiCard): { before: string; after: string } {
+    const staged = readStagedEdits().find(item => item.path === path)
+    if (staged) return { before: staged.before, after: staged.after }
+    return { before: card.before, after: card.after }
+}
+
+/**
+ * 打开改动 diff：内容区展示原文与当前代码的并排差异
+ * @param messageId 消息标识
+ * @param path 文件 key
+ */
+export function openCardDiff(messageId: string, path: string): void {
+    const card = state.messages.find(item => item.id === messageId)?.cards?.find(item => item.path === path)
+    if (!card) return
+    const text = resolveCardText(path, card)
+    openDiffTab({ path, title: card.title, before: text.before, after: text.after })
+}
+
+/**
+ * 应用单个文件的改动：待应用状态先暂存进编辑器，已暂存则直接落盘
+ * @param messageId 消息标识
+ * @param path 文件 key
+ */
+export async function applyChange(messageId: string, path: string): Promise<void> {
+    const card = state.messages.find(item => item.id === messageId)?.cards?.find(item => item.path === path)
+    if (!card || card.status === 'applied' || card.status === 'discarded') return
+
+    const staged = readStagedEdits().find(item => item.path === path)
+    if (staged) {
+        await applyStagedEdit(path)
+        closeDiffTab(path)
+        setCardStatus(messageId, path, 'applied')
+        return
+    }
+
+    let node = findWorkspaceNode(path)
+    if (!node) {
+        await refreshWorkspace()
+        node = findWorkspaceNode(path)
+    }
+    if (!node) {
+        card.status = 'discarded'
+        bump()
+        return
+    }
+    if (state.mode === 'chat') {
+        card.status = 'reverted'
+        bump()
+        return
+    }
+    await openEditorFile(node)
+    ContentRegistry.activate?.(path)
+    stageEditorText({
+        path,
+        title: node.name,
+        before: card.before,
+        after: card.after,
+        onApply: () => setCardStatus(messageId, path, 'applied'),
+        onDiscard: () => {
+            void removeCreatedFile(path, !!card.created)
+            setCardStatus(messageId, path, 'discarded')
+        }
+    })
+    card.status = 'staged'
+    bump()
+}
+
+/**
+ * 放弃改动：已暂存的回滚编辑器，未暂存的只更新卡片状态
+ * @param messageId 消息标识
+ * @param path 文件 key
+ */
+export function discardChange(messageId: string, path: string): void {
+    const staged = readStagedEdits().find(item => item.path === path)
+    if (staged) discardStagedEdit(path)
+    closeDiffTab(path)
+    setCardStatus(messageId, path, 'discarded')
+}
+
+/**
+ * 全部应用：顶部确认条与面板共用
+ * @returns 应用的文件数
+ */
+export async function applyAllChanges(): Promise<number> {
+    const staged = readStagedEdits()
+    let applied = 0
+    for (const item of staged) {
+        await applyStagedEdit(item.path)
+        const message = state.messages.find(msg => msg.cards?.some(card => card.path === item.path))
+        const card = message?.cards?.find(entry => entry.path === item.path)
+        if (card) card.status = 'applied'
+        closeDiffTab(item.path)
+        applied += 1
+    }
+    bump()
+    return applied
+}
+
+/**
+ * 全部取消：恢复所有文件的基线
+ * @returns 取消的文件数
+ */
+export function discardAllChanges(): number {
+    const staged = readStagedEdits()
+    let discarded = 0
+    for (const item of staged) {
+        discardStagedEdit(item.path)
+        closeDiffTab(item.path)
+        const message = state.messages.find(msg => msg.cards?.some(card => card.path === item.path))
+        const card = message?.cards?.find(entry => entry.path === item.path)
+        if (card) card.status = 'discarded'
+        discarded += 1
+    }
+    bump()
+    return discarded
+}
+
+/**
+ * 切换大模型或思考等级
+ * @param modelId 目标模型 id，可只切等级
+ * @param thinkingLevel 思考等级
+ */
+export async function setModel(modelId?: string, thinkingLevel?: string): Promise<void> {
+    try {
+        await post('/agent/model', { modelId, thinkingLevel })
+        if (modelId) {
+            state.modelId = modelId
+            const found = state.availableModels.find(item => item.id === modelId)
+            if (found) state.model = found.name
+        }
+        if (thinkingLevel) state.thinkingLevel = thinkingLevel
+        bump()
+    } catch (error) {
+        state.error = error instanceof Error ? error.message : '切换模型失败'
+        bump()
+    }
+}
+
+/**
+ * 回应目录信任确认
+ * @param ok 是否允许
+ */
+export async function resolveConfirm(ok: boolean): Promise<void> {
+    state.confirm = ''
+    bump()
+    try {
+        await post('/agent/confirm', { ok })
+    } catch {
+        // 确认失败时由后续事件兜底
+    }
+}
+
+/**
+ * 清除顶部错误提示
+ */
+export function dismissError(): void {
+    state.error = ''
+    bump()
+}
+
+/**
+ * 打开 / 关闭上下文搜索
+ * @param open 目标状态，缺省取反
+ */
+export function toggleSearch(open?: boolean): void {
+    state.searchOpen = open ?? !state.searchOpen
+    if (!state.searchOpen) {
+        state.searchQuery = ''
+        state.searchHits = []
+    }
+    bump()
+}
+
+/**
+ * 搜索会话内容：消息正文、思考过程、工具摘要与改动文件名
+ * @param query 关键词
+ */
+export function setSearchQuery(query: string): void {
+    state.searchQuery = query
+    const keyword = query.trim().toLowerCase()
+    if (!keyword) {
+        state.searchHits = []
+        bump()
+        return
+    }
+
+    const hits: AiSearchHit[] = []
+    const push = (message: AiMessage, field: AiSearchHit['field'], text: string): void => {
+        if (hits.length >= MAX_HITS) return
+        const index = text.toLowerCase().indexOf(keyword)
+        if (index < 0) return
+        const start = Math.max(0, index - 24)
+        const end = Math.min(text.length, index + keyword.length + 48)
+        hits.push({
+            id: `${message.id}-${field}-${hits.length}`,
+            messageId: message.id,
+            role: message.role,
+            field,
+            snippet: `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\n/g, ' ')}${end < text.length ? '…' : ''}`
+        })
+    }
+
+    for (const message of state.messages) {
+        push(message, '消息', message.content)
+        if (message.thinking) push(message, '思考', message.thinking)
+        message.tools?.forEach(tool => push(message, '工具', `${tool.name} ${tool.summary}`))
+        message.cards?.forEach(card => push(message, '文件', card.path))
+    }
+    state.searchHits = hits
+    bump()
+}
+
+/**
+ * 跳到某条消息并高亮：关闭搜索面板，触发滚动
+ * @param messageId 消息标识
+ */
+export function focusMessage(messageId: string): void {
+    state.searchOpen = false
+    state.searchQuery = ''
+    state.searchHits = []
+    state.focusId = messageId
+    state.focusNonce += 1
+    bump()
+}
+
+/**
+ * 读取面板快照：渲染期读取 revision 即建立订阅，配合 useAutoRef 使用
+ * @returns 消息列表、发送中标记、模式与模型信息
+ */
+export function readAiChat(): AiChatView {
+    Number(state.revision)
+    return {
+        messages: state.messages,
+        sending: state.sending || state.busy,
+        mode: state.mode,
+        connected: state.connected,
+        error: state.error,
+        confirm: state.confirm,
+        model: state.model,
+        modelId: state.modelId,
+        availableModels: state.availableModels,
+        thinkingLevel: state.thinkingLevel,
+        references: state.references,
+        selections: state.selections,
+        images: state.images,
+        uploading: state.uploading,
+        searchOpen: state.searchOpen,
+        searchQuery: state.searchQuery,
+        searchHits: state.searchHits,
+        focusId: state.focusId,
+        focusNonce: state.focusNonce
+    }
+}

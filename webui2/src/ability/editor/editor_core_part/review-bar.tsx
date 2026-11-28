@@ -1,0 +1,106 @@
+/**--------------------------------------------
+ * @author lyf
+ * @since 2026-11-25
+ * @description AI 改动确认条：显示本轮涉及文件数、增删行数，提供全部应用 / 全部取消
+ * @copyright (c) 2026 ArdyStudio 保留所有设计权利
+ *---------------------------------------------*/
+
+import { useState } from 'react'
+import { Modal } from 'antd'
+import { useAutoRef } from '@/workbench/useAutoRef'
+import { Lucide } from '@/components/lucide'
+import { diffStat } from '../shared/diff'
+import { openDiffTab } from './diff-tab'
+import { applyAllStagedEdits, discardAllStagedEdits, readStagedEdits } from './logic'
+import './review-bar.css'
+
+/**
+ * 改动确认条：内容区顶部常驻，有待确认改动时出现
+ * @returns 确认条节点
+ */
+export function ReviewBar() {
+    /// 订阅待确认改动：版本号变化即重算
+    const edits = useAutoRef(() => readStagedEdits())
+    const [busy, setBusy] = useState(false)
+
+    if (!edits.length) return null
+
+    const stats = edits.reduce((acc, item) => {
+        const stat = diffStat(item.before, item.after)
+        return { added: acc.added + stat.added, removed: acc.removed + stat.removed }
+    }, { added: 0, removed: 0 })
+
+    /**
+     * 全部应用：落盘后刷新草稿脏位
+     */
+    const applyAll = async (): Promise<void> => {
+        if (busy) return
+        setBusy(true)
+        try {
+            await applyAllStagedEdits()
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    /**
+     * 全部取消：二次确认，避免误点丢失改动
+     */
+    const discardAll = (): void => {
+        Modal.confirm({
+            title: '取消全部 AI 改动？',
+            content: `将回滚 ${edits.length} 个文件到改动前的内容，此操作不可撤销。`,
+            okText: '取消全部改动',
+            okButtonProps: { danger: true },
+            cancelText: '返回',
+            onOk: () => {
+                discardAllStagedEdits()
+            }
+        })
+    }
+
+    return (
+        <div className="editor-review">
+            <span className="editor-review__icon">
+                <Lucide icon="Sparkles" size="1em" />
+            </span>
+            <span className="editor-review__label">
+                AI 修改了 <b>{edits.length}</b> 个文件
+            </span>
+            <span className="editor-review__stat editor-review__stat--add">+{stats.added}</span>
+            <span className="editor-review__stat editor-review__stat--del">-{stats.removed}</span>
+            <span className="editor-review__files">
+                {edits.map(edit => (
+                    <button
+                        key={edit.path}
+                        type="button"
+                        className="editor-review__file"
+                        title={edit.path}
+                        onClick={() => openDiffTab({
+                            path: edit.path,
+                            title: edit.title,
+                            before: edit.before,
+                            after: edit.after
+                        })}
+                    >
+                        <Lucide icon="FileDiff" size="0.95em" />
+                        <span className="editor-review__file-name">{edit.title}</span>
+                    </button>
+                ))}
+            </span>
+            <span className="editor-review__actions">
+                <button type="button" className="editor-review__btn" onClick={discardAll} disabled={busy}>
+                    取消
+                </button>
+                <button
+                    type="button"
+                    className="editor-review__btn editor-review__btn--primary"
+                    onClick={() => void applyAll()}
+                    disabled={busy}
+                >
+                    {busy ? '应用中…' : '全部应用'}
+                </button>
+            </span>
+        </div>
+    )
+}

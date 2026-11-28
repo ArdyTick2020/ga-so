@@ -1,0 +1,13 @@
+{
+	"models": [
+		{
+			"id": "deepseek-flash",
+			"name": "林志达的DeepSeek",
+			"baseUrl": "https://api.deepseek.com",
+			"apiKey": "sk-652e9cc6155b47b5a7d0f73128301000",
+			"contextWindow": 65536,
+			"maxTokens": 8192,
+			"reasoning": true
+		}
+	]
+}

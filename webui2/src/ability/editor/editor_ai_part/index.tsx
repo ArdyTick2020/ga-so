@@ -1,0 +1,109 @@
+/**--------------------------------------------
+ * @author lyf
+ * @since 2026-11-22
+ * @description AI 侧栏装配：注册右停靠面板、控制开合，并接收编辑器 / 资源管理器的「加入对话」
+ * @copyright (c) 2026 ArdyStudio 保留所有设计权利
+ *---------------------------------------------*/
+
+import { SidebarRegistry } from '@/workbench/sidebar'
+import { ensureRightPanelWidth } from '@/workbench/content'
+import { onReferenceToChat, onSelectionToChat } from '../shared/bus'
+import { AiChatPanel } from './templete'
+import { addReference, addSelectionRef, toggleSearch } from './logic'
+
+/// 面板 key：与左侧工作区面板共存于顶部区
+export const AI_PANEL_KEY = 'editor-ai'
+
+/// 是否已登记，避免重复注册
+let registered = false
+
+/// 是否已接上外部「加入对话」事件
+let wired = false
+
+/**
+ * 接上编辑器与资源管理器的事件：右键「添加到对话」直接落到输入框的胶囊里
+ */
+function wireExternalActions(): void {
+    if (wired) return
+    wired = true
+    onSelectionToChat(payload => {
+        addSelectionRef(payload)
+        openAiPanel()
+    })
+    onReferenceToChat(payload => {
+        addReference(payload.path, payload.name, payload.kind)
+        openAiPanel()
+    })
+}
+
+/**
+ * 登记 AI 面板：顶部区右停靠，头部提供搜索与关闭
+ */
+export function registerAiPanel(): void {
+    if (registered) return
+    registered = true
+    wireExternalActions()
+    SidebarRegistry.register({
+        key: AI_PANEL_KEY,
+        region: 'top',
+        side: 'right',
+        title: 'AI 助手',
+        actions: [
+            {
+                key: 'search',
+                icon: 'Search',
+                title: '搜索对话',
+                onClick: () => toggleSearch(true)
+            },
+            {
+                key: 'close',
+                icon: 'X',
+                title: '关闭',
+                onClick: () => closeAiPanel()
+            }
+        ],
+        views: [
+            {
+                key: 'chat',
+                label: '对话',
+                title: 'AI 助手',
+                render: () => <AiChatPanel />
+            }
+        ]
+    })
+}
+
+/**
+ * 打开 AI 面板：先登记并补默认宽度（已有拖动宽度则保留），再交给侧栏打开
+ */
+export function openAiPanel(): void {
+    registerAiPanel()
+    ensureRightPanelWidth()
+    SidebarRegistry.open(AI_PANEL_KEY, 'top')
+}
+
+/**
+ * 关闭 AI 面板：仅收起面板，宽度变量留给下次打开沿用
+ */
+export function closeAiPanel(): void {
+    SidebarRegistry.close(AI_PANEL_KEY, 'top')
+}
+
+/**
+ * 开合切换：左侧目录面板头部按钮调用
+ */
+export function toggleAiPanel(): void {
+    if (SidebarRegistry.isOpen(AI_PANEL_KEY, 'top')) closeAiPanel()
+    else openAiPanel()
+}
+
+/**
+ * 查询 AI 面板是否已打开
+ * @returns 是否打开
+ */
+export function isAiPanelOpen(): boolean {
+    return SidebarRegistry.isOpen(AI_PANEL_KEY, 'top')
+}
+
+export { AiChatPanel } from './templete'
+export { addReference, addSelectionRef } from './logic'

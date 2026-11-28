@@ -1,0 +1,160 @@
+/*---------------------------------------------
+ * 侧边活动栏：左侧图标区，顶部溢出折叠进省略号
+ * 尺寸随 --wb-scale 等比缩放
+ *----------------------------------------------*/
+
+.side-bar {
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    justify-items: center;
+    row-gap: var(--side-bar-region-gap);
+    width: var(--wb-bar-size);
+    height: 100%;
+    /* 顶部不留下内边距：logo 高度就是顶栏高度，
+       底部分隔线才会与 topbar 底边落在同一条基准线上 */
+    padding: 0 0 calc(4.29px * var(--wb-scale));
+    /* 活动栏自身（logo / 图标 / 省略号）一律不可选中复制；
+       外部插槽内容若需要复制，在自己的节点上加 user-select: text 即可覆盖 */
+    user-select: none;
+
+    --side-bar-btn: var(--wb-control-lg);
+    --side-bar-icon: var(--icon-size-lg);
+    --side-bar-item-gap: calc(4.29px * var(--wb-scale));
+    --side-bar-region-gap: calc(17.15px * var(--wb-scale));
+    --side-bar-logo-h: var(--wb-bar-size);
+}
+
+.side-bar__logo {
+    position: relative;
+    flex-shrink: 0;
+    width: var(--wb-control-lg);
+    height: var(--side-bar-logo-h);
+    background-size: var(--wb-control-sm);
+    background-position: center;
+    background-repeat: no-repeat;
+    /* 移动端长按不弹系统菜单 / 不选文字，交给组件自己的长按菜单 */
+    -webkit-touch-callout: none;
+}
+
+.side-bar__logo::after {
+    content: "";
+    position: absolute;
+    left: calc(7.5px * var(--wb-scale));
+    right: calc(7.5px * var(--wb-scale));
+    bottom: 0;
+    height: var(--wb-border-width);
+    background: var(--wb-border-color);
+}
+
+.side-bar__group {
+    display: grid;
+    justify-items: center;
+    align-content: start;
+    grid-auto-rows: var(--side-bar-btn);
+    row-gap: var(--side-bar-item-gap);
+    width: 100%;
+    min-height: 0;
+}
+
+.side-bar__group--bottom {
+    align-self: end;
+}
+
+.side-bar__cell {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--side-bar-btn);
+    height: var(--side-bar-btn);
+    flex-shrink: 0;
+    border-radius: var(--wb-radius-md);
+    color: var(--wb-text-color);
+    cursor: pointer;
+    transition: background-color .2s;
+}
+
+.side-bar__cell:hover,
+.side-bar__cell--active {
+    background: var(--wb-hover-bg);
+}
+
+.side-bar__cell--active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: calc(8.57px * var(--wb-scale));
+    bottom: calc(8.57px * var(--wb-scale));
+    width: calc(2.69px * var(--wb-scale));
+    background: var(--wb-color-warning);
+}
+
+.side-bar__item {
+    --wb-icon-size: var(--side-bar-icon);
+    color: inherit;
+}
+
+/*---------------------------------------------
+ * logo 菜单：浮层本体交给 antd Dropdown，
+ * 这里把字号 / 配色 / 间距对齐工作台令牌，避免与主框架不一致
+ *----------------------------------------------*/
+.side-bar-logo-menu .ant-dropdown-menu,
+.side-bar-logo-menu .ant-dropdown-menu-item,
+.side-bar-logo-menu .ant-dropdown-menu-title-content {
+    /* antd 运行时注入的样式优先级更高，这里必须强制覆盖字号 */
+    font-family: var(--wb-font-family-base) !important;
+    font-size: var(--wb-font-size-sm) !important;
+    line-height: 1.5;
+}
+
+.side-bar-logo-menu .ant-dropdown-menu {
+    padding: var(--wb-space-xs) 0;
+    border: var(--wb-border-width) solid var(--wb-border-color);
+    border-radius: var(--wb-radius-md);
+    background: var(--wb-page-bg);
+    box-shadow: var(--wb-shadow-popup) !important;
+    color: var(--wb-text-color);
+}
+
+.side-bar-logo-menu .ant-dropdown-menu-item {
+    min-height: var(--wb-control);
+    padding: var(--wb-space-xs) var(--wb-space-md);
+    border-radius: var(--wb-radius-sm);
+    color: inherit;
+    font-size: inherit;
+}
+
+.side-bar-logo-menu .ant-dropdown-menu-item:hover {
+    background: var(--wb-hover-bg);
+}
+
+.side-bar-logo-menu .ant-dropdown-menu-item .anticon {
+    /* 与 Lucide 图标同一套尺寸表达式，避免两套图标大小不一致 */
+    font-size: var(--wb-icon-size, var(--icon-size-lg));
+    color: var(--wb-text-color-secondary);
+}
+
+.side-bar-logo-menu .ant-dropdown-menu-item-divider {
+    margin: var(--wb-space-xs) var(--wb-space-sm);
+    background: var(--wb-border-color);
+}
+
+.side-bar-menu__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(24px * var(--wb-scale));
+}
+
+.side-bar-menu__label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.side-bar-menu__shortcut {
+    flex-shrink: 0;
+    color: var(--wb-text-color-secondary);
+    font-size: var(--wb-font-size-xs);
+}

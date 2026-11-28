@@ -1,0 +1,32 @@
+import "reflect-metadata";
+import { mkdirSync } from "node:fs";
+import { Logger } from "@nestjs/common";
+import { NestFactory } from "@nestjs/core";
+import type { NestExpressApplication } from "@nestjs/platform-express";
+import { AppModule } from "./app.module";
+import { mountWebUi } from "./common/static";
+import { appConfig } from "./config/app.config";
+
+/**
+ * 服务入口：创建全局工作区与数据目录，挂载前端产物，启动 HTTP 服务
+ * pi-agent 子进程由 AgentService 在应用启动 / 关闭时自动拉起与结束
+ */
+async function bootstrap(): Promise<void> {
+	const config = appConfig();
+	const logger = new Logger("Bootstrap");
+
+	mkdirSync(config.workspaceRoot, { recursive: true });
+	mkdirSync(config.dataDir, { recursive: true });
+
+	const app = await NestFactory.create<NestExpressApplication>(AppModule);
+	app.setGlobalPrefix(config.globalPrefix);
+	app.enableShutdownHooks();
+	mountWebUi(app, config.publicDir);
+
+	await app.listen(config.port, "0.0.0.0");
+	logger.log(`工作区: ${config.workspaceRoot}`);
+	logger.log(`接口: http://localhost:${config.port}/${config.globalPrefix}`);
+	logger.log(`页面: http://localhost:${config.port}`);
+}
+
+void bootstrap();

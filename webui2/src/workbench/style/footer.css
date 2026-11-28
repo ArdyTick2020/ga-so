@@ -1,0 +1,220 @@
+/*---------------------------------------------
+ * 底部弹出层样式：顶边高度拖动条 + 视图切换栏 + 左右分栏
+ * 尺寸统一走 --wb-scale，颜色统一走 --wb-* 令牌
+ *----------------------------------------------*/
+
+.foot-popup {
+    position: absolute;
+    /* 与活动栏同宽让位：不压住左侧活动栏的点击热区 */
+    left: var(--wb-bar-size);
+    right: 0;
+    bottom: 0;
+    /* 高于主内容区（95）：超过推挤上限后要压在内容之上，而不是被内容盖住 */
+    z-index: 96;
+    display: flex;
+    flex-direction: column;
+    height: var(--wb-foot-height, calc(257px * var(--wb-scale)));
+    min-height: 0;
+    background: var(--wb-page-bg);
+    border-top: var(--wb-border-width) solid var(--wb-border-color);
+    user-select: none;
+}
+
+/* 无视图时整层收起：open / close 由逻辑层统一控制 */
+.foot-popup--hidden {
+    display: none;
+}
+
+/* 顶边热区：向上拖变高 */
+.foot-popup__resizer {
+    position: absolute;
+    top: calc(-4.29px * var(--wb-scale));
+    left: 0;
+    right: 0;
+    height: calc(8.57px * var(--wb-scale));
+    z-index: 2;
+    cursor: row-resize;
+}
+
+.foot-popup__resizer:hover {
+    background-color: var(--wb-hover-bg);
+}
+
+/* 顶部视图切换栏 */
+.foot-popup__tabs {
+    display: flex;
+    align-items: stretch;
+    flex-shrink: 0;
+    height: var(--wb-tab-height);
+    background: color-mix(in srgb, var(--wb-text-color) 4%, transparent);
+    border-bottom: var(--wb-border-width) solid var(--wb-border-color);
+}
+
+.foot-popup__more {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 0 calc(4.29px * var(--wb-scale));
+    cursor: pointer;
+}
+
+.foot-popup__more:hover {
+    background-color: var(--wb-hover-bg);
+}
+
+.foot-popup__list {
+    display: flex;
+    align-items: stretch;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    /* 还能向左 / 向右滚动时，两侧浮出渐变阴影（两侧都顶住则不显示） */
+    background-image: linear-gradient(to right, color-mix(in srgb, var(--wb-text-color) 12%, transparent), transparent), linear-gradient(to left, color-mix(in srgb, var(--wb-text-color) 12%, transparent), transparent);
+    background-position: left center, right center;
+    background-repeat: no-repeat;
+    background-size: 0 0, 0 0;
+}
+
+.foot-popup__list::-webkit-scrollbar {
+    display: none;
+}
+
+.foot-popup__list--canleft {
+    background-size: calc(12.86px * var(--wb-scale)) 100%, 0 0;
+}
+
+.foot-popup__list--canright {
+    background-size: 0 0, calc(12.86px * var(--wb-scale)) 100%;
+}
+
+.foot-popup__list--canleft.foot-popup__list--canright {
+    background-size: calc(12.86px * var(--wb-scale)) 100%, calc(12.86px * var(--wb-scale)) 100%;
+}
+
+.foot-popup__tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: calc(6.43px * var(--wb-scale));
+    flex: 0 0 auto;
+    max-width: calc(192.86px * var(--wb-scale));
+    height: 100%;
+    padding: 0 calc(8.57px * var(--wb-scale)) 0 calc(10.71px * var(--wb-scale));
+    border-right: var(--wb-border-width) solid var(--wb-border-color);
+    color: var(--wb-text-color-secondary);
+    font-size: var(--wb-font-size-sm);
+    cursor: pointer;
+    transition: background-color .2s, color .2s;
+}
+
+.foot-popup__tab:hover {
+    background-color: var(--wb-hover-bg);
+}
+
+.foot-popup__tab--active {
+    color: var(--wb-text-color);
+    background-color: var(--wb-page-bg);
+    /* 激活视图以底边高亮压住面板上边框 */
+    box-shadow: inset 0 calc(-2.14px * var(--wb-scale)) 0 var(--wb-color-focus);
+}
+
+.foot-popup__icon {
+    display: inline-flex;
+    flex-shrink: 0;
+}
+
+.foot-popup__label {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.foot-popup__close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: calc(17.14px * var(--wb-scale));
+    height: calc(17.14px * var(--wb-scale));
+    border-radius: var(--wb-radius-sm);
+    /* 非激活视图的关闭位默认隐去，hover 才现 */
+    opacity: 0;
+    transition: opacity .2s, background-color .2s;
+}
+
+.foot-popup__close:hover {
+    background-color: var(--wb-border-color);
+}
+
+.foot-popup__tab:hover .foot-popup__close,
+.foot-popup__tab--active .foot-popup__close {
+    opacity: 1;
+}
+
+/* 未保存标记：未保存时关闭位换成小圆点，hover 时圆点隐去、叉号浮现 */
+.foot-popup__dot {
+    display: none;
+    width: calc(8.57px * var(--wb-scale));
+    height: calc(8.57px * var(--wb-scale));
+    border-radius: 50%;
+    background-color: var(--wb-text-color);
+}
+
+.foot-popup__tab--dirty .foot-popup__close {
+    opacity: 1;
+}
+
+.foot-popup__tab--dirty .foot-popup__dot {
+    display: block;
+}
+
+/* 有未保存改动时常显圆点，hover 换回叉号 */
+.foot-popup__tab--dirty .foot-popup__close svg {
+    display: none;
+}
+
+.foot-popup__tab--dirty:hover .foot-popup__dot {
+    display: none;
+}
+
+.foot-popup__tab--dirty:hover .foot-popup__close svg {
+    display: block;
+}
+
+/* 正文：左区 + 拖动条 + 右区（主区） */
+.foot-popup__body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.foot-popup__pane {
+    min-width: calc(150px * var(--wb-scale));
+    overflow: auto;
+}
+
+/* 左区宽度吃变量，两侧最小宽度由 .foot-popup__pane 兜住，任一侧都顶不到边 */
+.foot-popup__pane--left {
+    flex: 0 0 calc(var(--wb-foot-split, 0.3) * 100%);
+    border-right: var(--wb-border-width) solid var(--wb-border-color);
+}
+
+.foot-popup__pane--main {
+    flex: 1;
+    min-width: calc(150px * var(--wb-scale));
+}
+
+/* 左右分隔条：拖动改比例，双击复位 */
+.foot-popup__split {
+    flex: 0 0 calc(4.29px * var(--wb-scale));
+    cursor: col-resize;
+    background-color: var(--wb-border-color);
+    transition: background-color .2s;
+}
+
+.foot-popup__split:hover {
+    background-color: var(--wb-color-focus);
+}

@@ -1,0 +1,61 @@
+import { Body, Controller, Delete, Get, Patch, Post, Put, Query } from "@nestjs/common";
+import { WorkspaceService } from "./workspace.service";
+import type {
+	CreateEntryBody,
+	FileContent,
+	RenameBody,
+	WorkspaceNode,
+	WorkspaceTree,
+	WriteFileBody,
+} from "./workspace.types";
+
+/**
+ * 工作区与文件接口：路径统一使用 "根 key + 相对路径"
+ * 所有接口都限制在全局工作区根内，向上越界直接 400
+ */
+@Controller()
+export class WorkspaceController {
+	constructor(private readonly workspace: WorkspaceService) {}
+
+	/** 健康检查：确认后端已启动并返回根 key */
+	@Get("health")
+	health(): { ok: true; rootKey: string } {
+		return { ok: true, rootKey: this.workspace.rootKeyValue };
+	}
+
+	/** 工作区根信息 + 整棵目录树 */
+	@Get("workspace")
+	getWorkspace(): Promise<WorkspaceTree> {
+		return this.workspace.readTree();
+	}
+
+	/** 读取文件内容 */
+	@Get("file")
+	getFile(@Query("path") path?: string): Promise<FileContent> {
+		return this.workspace.readFile(path);
+	}
+
+	/** 保存文件内容 */
+	@Put("file")
+	putFile(@Body() body: WriteFileBody): Promise<{ ok: true }> {
+		return this.workspace.writeFile(body);
+	}
+
+	/** 新建文件或目录 */
+	@Post("file")
+	postFile(@Body() body: CreateEntryBody): Promise<WorkspaceNode> {
+		return this.workspace.createEntry(body);
+	}
+
+	/** 删除文件或目录 */
+	@Delete("file")
+	deleteFile(@Query("path") path?: string): Promise<{ ok: true }> {
+		return this.workspace.deleteEntry(path);
+	}
+
+	/** 重命名文件或目录 */
+	@Patch("file")
+	patchFile(@Body() body: RenameBody): Promise<{ ok: true }> {
+		return this.workspace.rename(body);
+	}
+}

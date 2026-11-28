@@ -1,0 +1,223 @@
+/*---------------------------------------------
+ * 侧边弹出层：停靠位外壳、面板、标题栏、内容层、底部切换栏
+ * 面板宽度只读 --wb-panel-width，由内容模块拖动时写入
+ *----------------------------------------------*/
+
+.side-popup-host {
+    position: absolute;
+    inset: 0;
+    z-index: 90;
+    pointer-events: none;
+}
+
+.side-popup {
+    position: absolute;
+}
+
+.side-popup--left {
+    left: var(--wb-bar-size);
+    top: var(--wb-bar-size);
+    /* 底部让位给底部弹层：弹层推挤多少，侧边面板就抬高多少 */
+    bottom: calc(var(--wb-space-md) + var(--wb-foot-push, 0px));
+}
+
+.side-popup--left .panel {
+    width: var(--wb-panel-width);
+    box-sizing: border-box;
+    height: 100%;
+    margin-right: auto;
+}
+
+.side-popup--right {
+    right: var(--wb-space-xs);
+    top: var(--wb-bar-size);
+    /* 底部让位给底部弹层：弹层推挤多少，侧边面板就抬高多少 */
+    bottom: calc(var(--wb-space-md) + var(--wb-foot-push, 0px));
+}
+
+.side-popup--right .panel {
+    /* 右侧面板可单独定宽（AI 侧栏更宽），未设置时回落到默认面板宽 */
+    width: var(--wb-right-panel-width, var(--wb-panel-width));
+    box-sizing: border-box;
+    height: 100%;
+    margin-left: auto;
+}
+
+.side-popup--bottom {
+    left: var(--wb-bar-size);
+    right: var(--wb-space-xs);
+    bottom: var(--wb-space-xs);
+    z-index: 92;
+}
+
+.side-popup--bottom .panel {
+    width: 100%;
+    box-sizing: border-box;
+    height: var(--wb-foot-height, calc(257px * var(--wb-scale)));
+}
+
+.side-popup .panel {
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--wb-radius-md);
+    font-size: var(--wb-font-size-sm);
+    pointer-events: auto;
+}
+
+.side-popup .panel__header {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: var(--wb-space-md);
+    flex-shrink: 0;
+    height: var(--wb-control-lg);
+    padding: 0 var(--wb-space-md);
+    border-bottom: var(--wb-border-width) solid var(--wb-border-color);
+    /* 面板标题栏（顶部菜单）不可选中复制；内容层不限制，插槽内容可自行开启 */
+    user-select: none;
+}
+
+.side-popup .panel__header-title {
+    min-width: 0;
+    font-size: var(--wb-font-size-sm);
+}
+
+.side-popup .panel__content {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+
+.side-popup .panel__sheet {
+    display: none;
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: var(--wb-space-xs) var(--wb-space-md);
+}
+
+.side-popup .panel__sheet--active {
+    display: flex;
+    flex-direction: column;
+}
+
+.side-popup .panel__tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    width: 100%;
+    flex-shrink: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    /* 底部切换 tab 不可选中复制；内容层不限制 */
+    user-select: none;
+}
+
+.side-popup .panel__tabs::-webkit-scrollbar {
+    display: none;
+}
+
+/* 原版是两侧阴影遮罩，这里改为接近边缘时文字渐隐 */
+.side-popup .panel__tabs.panel__tabs--canleft {
+    mask-image: linear-gradient(to right, transparent, #000 var(--wb-space-md));
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--wb-space-md));
+}
+
+.side-popup .panel__tabs.panel__tabs--canright {
+    mask-image: linear-gradient(to left, transparent, #000 var(--wb-space-md));
+    -webkit-mask-image: linear-gradient(to left, transparent, #000 var(--wb-space-md));
+}
+
+.side-popup .panel__tabs.panel__tabs--canleft.panel__tabs--canright {
+    mask-image: linear-gradient(
+        to right,
+        transparent,
+        #000 var(--wb-space-md),
+        #000 calc(100% - var(--wb-space-md)),
+        transparent
+    );
+    -webkit-mask-image: linear-gradient(
+        to right,
+        transparent,
+        #000 var(--wb-space-md),
+        #000 calc(100% - var(--wb-space-md)),
+        transparent
+    );
+}
+
+.side-popup .panel__tab {
+    position: relative;
+    display: inline-grid;
+    align-items: center;
+    justify-items: center;
+    flex: 0 0 auto;
+    height: var(--wb-control);
+    padding: 0 var(--wb-space-md);
+    border: none;
+    background: none;
+    font-family: inherit;
+    font-size: var(--wb-font-size-xs);
+    color: var(--wb-text-color-secondary);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color .2s;
+}
+
+/* 加粗副本隐形撑宽：选中加粗后宽度不变，后续页签不位移 */
+.side-popup .panel__tab > span {
+    grid-area: 1 / 1;
+}
+
+.side-popup .panel__tab .panel__tab-ghost {
+    visibility: hidden;
+    font-weight: var(--wb-font-weight-medium);
+}
+
+.side-popup .panel__tab:hover {
+    background-color: var(--wb-hover-bg);
+}
+
+.side-popup .panel__tab--active {
+    color: var(--wb-text-color);
+}
+
+.side-popup .panel__tab--active .panel__tab-text {
+    font-weight: var(--wb-font-weight-medium);
+}
+
+.side-popup .panel__tab--active::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: calc(2.14px * var(--wb-scale));
+    background: var(--wb-color-focus);
+}
+
+.side-popup .panel__filler {
+    flex: 1 1 auto;
+    height: var(--wb-control);
+}
+
+/* 标题栏图标按钮：尺寸 / 颜色走 wb-icon-btn 的局部变量 */
+.panel__header .wb-icon-btn,
+.panel__more .wb-icon-btn {
+    --wb-icon-btn-size: calc(24px * var(--wb-scale));
+    --wb-icon-color: var(--wb-text-color-secondary);
+}
+
+.panel__header .wb-icon-btn {
+    --wb-icon-size: var(--icon-size);
+}
+
+.panel__more .wb-icon-btn {
+    --wb-icon-size: var(--icon-size);
+}
+
+.panel__header .wb-icon-btn:hover,
+.panel__more .wb-icon-btn:hover {
+    --wb-icon-color: var(--wb-text-color);
+}

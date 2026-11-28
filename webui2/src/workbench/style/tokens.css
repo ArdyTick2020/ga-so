@@ -1,0 +1,186 @@
+/*---------------------------------------------
+ * 工作台设计令牌
+ * 等比缩放：以 1440x900 为基准，取宽高比例的较小值，
+ * 任何设备上只影响视觉尺寸，不影响像素密度与布局比例。
+ * 所有尺寸统一走 --wb-scale，不再使用 --BASE-SIZE。
+ *----------------------------------------------*/
+
+:root {
+    /* 无单位缩放：由 main.tsx 按视口比例写入，任何设备只影响视觉尺寸 */
+    --wb-scale: 1;
+
+    /* 热区档位 */
+    --wb-control-sm: calc(25.71px * var(--wb-scale));
+    --wb-control: calc(30px * var(--wb-scale));
+    --wb-control-lg: calc(34.29px * var(--wb-scale));
+
+    /* 骨架固定尺寸 */
+    --wb-bar-size: calc(42.86px * var(--wb-scale));
+    --wb-tab-height: calc(34.29px * var(--wb-scale));
+
+    /* 间距 */
+    --wb-space-3xs: calc(2px * var(--wb-scale));
+    --wb-space-2xs: calc(3px * var(--wb-scale));
+    --wb-space-xs: calc(4px * var(--wb-scale));
+    --wb-space-sm: calc(6px * var(--wb-scale));
+    --wb-space-md: calc(9px * var(--wb-scale));
+    --wb-space-lg: calc(13px * var(--wb-scale));
+    --wb-space-xl: calc(17px * var(--wb-scale));
+
+    /* 圆角与描边 */
+    --wb-radius-sm: calc(4.29px * var(--wb-scale));
+    --wb-radius-md: calc(6.43px * var(--wb-scale));
+    --wb-radius-lg: calc(8.57px * var(--wb-scale));
+    --wb-border-width: max(1px, calc(1.07px * var(--wb-scale)));
+
+    /* 滚动条 */
+    --wb-scrollbar-size: calc(8.57px * var(--wb-scale));
+    --wb-scrollbar-color: #d9d9d9;
+    --wb-scrollbar-color-hover: #bfbfbf;
+
+    /* 字号：统一走 assets/index.css 的全局层级，基准 14px */
+    --wb-font-size-base: var(--font-size-base);
+    --wb-font-size-sm: var(--font-size-sm);
+    --wb-font-size-xs: var(--font-size-xs);
+    --wb-font-size-xxs: var(--font-size-xxs);
+    --wb-font-weight-medium: 600;
+    --wb-font-family-base: 'MiSans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
+
+    /* 阴影 */
+    --wb-shadow-sm: 0 2px 8px rgba(0, 0, 0, .15);
+    --wb-shadow-md: 0 4px 12px rgba(0, 0, 0, .12);
+    --wb-shadow-lg: 0 6px 24px rgba(0, 0, 0, .2);
+
+    /* 外壳尺寸约束：宽度随视口自适应，不再设置最小尺寸，避免小窗口下内容被裁 */
+    --wb-shell-min-width: 0px;
+    --wb-shell-max-width: 2560px;
+    --wb-shell-min-height: 0px;
+
+    /* 侧边弹出栏宽度：由逻辑层直接写像素，这里只给初始值 */
+    --wb-panel-width: calc(279px * var(--wb-scale));
+    --wb-panel-min: calc(200px * var(--wb-scale));
+    --wb-panel-max: calc(440px * var(--wb-scale));
+
+    /* 底部弹层 */
+    --wb-foot-height: calc(257px * var(--wb-scale));
+    --wb-foot-min: calc(140px * var(--wb-scale));
+    --wb-foot-push: 0px;
+    --wb-foot-split: 0.3;
+
+    /* 语义色 */
+    --wb-color-info: #1890ff;
+    --wb-color-warning: #faad14;
+    --wb-color-error: #ff4d4f;
+    --wb-color-success: #52c41a;
+    --wb-color-info-bg: #e6f7ff;
+    --wb-color-warning-bg: #fffbe6;
+    --wb-color-error-bg: #fff1f0;
+    --wb-color-success-bg: #f6ffed;
+
+    /* 浅色主题 */
+    --wb-page-bg: #fafafa;
+    --wb-component-color: color-mix(in srgb, #000 12%, #fff);
+    --wb-text-color: color-mix(in srgb, #000 90%, #fff);
+    --wb-text-color-secondary: color-mix(in srgb, #000 40%, #fff);
+    --wb-border-color: color-mix(in srgb, #000 12%, #fff);
+    --wb-color-focus: #fa8c16;
+    --wb-hover-bg: color-mix(in srgb, var(--wb-component-color) 60%, #fff);
+    --wb-outline-color: var(--wb-component-color);
+    --wb-outline-bg: color-mix(in srgb, var(--wb-component-color) 20%, #fff);
+    --wb-fill-color: var(--wb-component-color);
+    --wb-fill-bg: var(--wb-component-color);
+}
+
+.dark {
+    --wb-page-bg: #2b2b2b;
+    --wb-component-color: color-mix(in srgb, #fff 34%, #000);
+    --wb-text-color: color-mix(in srgb, #000 10%, #fff);
+    --wb-text-color-secondary: color-mix(in srgb, #000 50%, #fff);
+    --wb-border-color: color-mix(in srgb, #000 62%, #fff);
+    --wb-color-focus: #fa8c16;
+
+    /* 语义色底色：深色下压暗，避免 diff / 状态徽标出现刺眼亮块 */
+    --wb-color-info-bg: color-mix(in srgb, #1890ff 18%, #2b2b2b);
+    --wb-color-warning-bg: color-mix(in srgb, #faad14 18%, #2b2b2b);
+    --wb-color-error-bg: color-mix(in srgb, #ff4d4f 18%, #2b2b2b);
+    --wb-color-success-bg: color-mix(in srgb, #52c41a 18%, #2b2b2b);
+
+    --wb-hover-bg: color-mix(in srgb, var(--wb-component-color) 8%, #3c3f41);
+    --wb-outline-color: var(--wb-component-color);
+    --wb-outline-bg: color-mix(in srgb, var(--wb-component-color) 20%, #3c3f41);
+    --wb-fill-color: var(--wb-component-color);
+    --wb-fill-bg: var(--wb-component-color);
+    --wb-scrollbar-color: #4a4a4a;
+    --wb-scrollbar-color-hover: #5c5c5c;
+}
+
+/* ============================================================
+   工具类：统一 wb- 前缀，避免与 Tailwind / shadcn 冲突
+   ============================================================ */
+
+.wb-flex { display: flex; }
+.wb-align-center { align-items: center; }
+.wb-relative { position: relative; }
+.wb-gap-1 { gap: 1px; }
+.wb-text-xs { font-size: var(--wb-font-size-xs); }
+.wb-text-bold { font-weight: var(--wb-font-weight-medium); }
+.wb-text-ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wb-c-text { color: var(--wb-text-color); }
+.wb-c-secondary { color: var(--wb-text-color-secondary); }
+.wb-v-divider {
+    width: var(--wb-border-width);
+    height: calc(16px * var(--wb-scale));
+    background: var(--wb-border-color);
+    margin: 0 var(--wb-space-3xs);
+}
+
+.wb-hover-bg:hover { background-color: var(--wb-hover-bg); }
+
+.wb-cursor-pointer { cursor: pointer; }
+
+/* 图标按钮：尺寸 / 底色 / 颜色全部由使用方通过局部变量覆盖 */
+.wb-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--wb-icon-btn-size, var(--wb-control-lg));
+    height: var(--wb-icon-btn-size, var(--wb-control-lg));
+    padding: 0;
+    border: none;
+    border-radius: var(--wb-icon-radius, var(--wb-radius-sm));
+    background: var(--wb-icon-bg, transparent);
+    color: var(--wb-icon-color, var(--wb-text-color));
+    font-size: var(--wb-icon-size, var(--icon-size-lg));
+    line-height: 1;
+    cursor: pointer;
+    transition: all .2s;
+}
+.wb-icon-btn:hover { background: var(--wb-icon-hover-bg, var(--wb-hover-bg)); }
+
+/* 轮廓组件：底色 / 边框 / 文字 */
+.wb-outline-style {
+    background-color: var(--wb-outline-bg);
+    border: var(--wb-border-width) solid var(--wb-outline-color);
+    color: var(--wb-text-color);
+}
+.wb-outline-hover:hover {
+    background-color: var(--wb-hover-bg);
+    border-color: color-mix(in srgb, var(--wb-outline-color) 85%, #000);
+    color: var(--wb-text-color);
+}
+
+/* 滚动条 */
+.wb-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wb-scrollbar-color) transparent;
+}
+.wb-scrollbar::-webkit-scrollbar {
+    width: var(--wb-scrollbar-size);
+    height: var(--wb-scrollbar-size);
+}
+.wb-scrollbar::-webkit-scrollbar-track { background: transparent; }
+.wb-scrollbar::-webkit-scrollbar-thumb {
+    background: var(--wb-scrollbar-color);
+    border-radius: calc(var(--wb-scrollbar-size) / 2);
+}
+.wb-scrollbar::-webkit-scrollbar-thumb:hover { background: var(--wb-scrollbar-color-hover); }

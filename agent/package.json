@@ -1,0 +1,25 @@
+{
+  "name": "mini-pi",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "最小版 pi-agent：agent核心 + ai(provider) + schema + tui + read/write/edit/bash 四工具 + 自写 TUI 入口",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "web": "tsx src/server.ts --demo",
+    "web:live": "tsx src/server.ts",
+    "smoke": "tsx test/smoke.ts"
+  },
+  "dependencies": {
+    "get-east-asian-width": "1.6.0",
+    "marked": "18.0.11",
+    "marked-cjk-friendly": "0.1.2",
+    "openai": "7.19.0",
+    "partial-json": "0.1.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "tsx": "4.19.2",
+    "typescript": "5.7.2"
+  }
+}

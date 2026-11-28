@@ -1,0 +1,70 @@
+
+/* imgs.png 1254×1254 */
+.img-imgs {
+    width: 1254px;
+    height: 1254px;
+    background-image: url('./imgs.png');
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: contain;
+}
+
+/* imgs@3x.png 36×36 */
+.img-imgs-3x {
+    width: 36px;
+    height: 36px;
+    background-image: url('./imgs@3x.png');
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: contain;
+}
+
+/* imgs@4x.png 48×48 */
+.img-imgs-4x {
+    width: 48px;
+    height: 48px;
+    background-image: url('./imgs@4x.png');
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: contain;
+}
+
+/* imgs@6x.png 72×72 */
+.img-imgs-6x {
+    width: 72px;
+    height: 72px;
+    background-image: url('./imgs@6x.png');
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: contain;
+}
+
+/* imgs@8x.png 96×96 */
+.img-imgs-8x {
+    width: 96px;
+    height: 96px;
+    background-image: url('./imgs@8x.png');
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: contain;
+}
+
+/* imgs@12x.png 144×144 */
+.img-imgs-12x {
+    width: 144px;
+    height: 144px;
+    background-image: url('./imgs@12x.png');
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: contain;
+}
+
+/* imgs@16x.png 192×192 */
+.img-imgs-16x {
+    width: 192px;
+    height: 192px;
+    background-image: url('./imgs@16x.png');
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: contain;
+}
