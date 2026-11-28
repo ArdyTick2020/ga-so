@@ -4,6 +4,7 @@ import type {
 	CreateEntryBody,
 	FileContent,
 	RenameBody,
+	WorkspaceChildrenResponse,
 	WorkspaceNode,
 	WorkspaceTree,
 	WriteFileBody,
@@ -23,10 +24,17 @@ export class WorkspaceController {
 		return { ok: true, rootKey: this.workspace.rootKeyValue };
 	}
 
-	/** 工作区根信息 + 整棵目录树 */
+	/** 工作区根信息 + 浅层目录树（支持 ?depth= 控制初始深度） */
 	@Get("workspace")
-	getWorkspace(): Promise<WorkspaceTree> {
-		return this.workspace.readTree();
+	getWorkspace(@Query("depth") depth?: string): Promise<WorkspaceTree> {
+		const parsed = depth ? Number(depth) : undefined;
+		return this.workspace.readTree(Number.isFinite(parsed) ? parsed : undefined);
+	}
+
+	/** 按需懒加载单个目录的直接子项 */
+	@Get("workspace/children")
+	getWorkspaceChildren(@Query("path") path?: string): Promise<WorkspaceChildrenResponse> {
+		return this.workspace.readChildren(path);
 	}
 
 	/** 读取文件内容 */

@@ -63,6 +63,8 @@ export function pathOf(
  * @param depth 当前层级，根为 0
  * @returns 线性导航行
  */
+const ZH_COLLATOR = new Intl.Collator('zh-Hans-CN')
+
 export function folderRows(
     nodes: ExplorerFacade.Node[],
     expanded: ReadonlySet<string>,
@@ -73,8 +75,8 @@ export function folderRows(
     for (const node of nodes) {
         if (node.kind !== 'folder') continue
         const folders = (node.children ?? []).filter(child => child.kind === 'folder')
-        const hasChildren = folders.length > 0
-        const opened = hasChildren && expanded.has(node.key)
+        const hasChildren = Boolean(node.hasSubdirs) || folders.length > 0 || node.loaded === false
+        const opened = folders.length > 0 && expanded.has(node.key)
         rows.push({ node, depth, expanded: opened, hasChildren, active: node.key === activeKey })
         if (opened) rows.push(...folderRows(folders, expanded, activeKey, depth + 1))
     }
@@ -119,20 +121,20 @@ export function filterByQuery(
 export function sortItems(nodes: ExplorerFacade.Node[]): ExplorerFacade.Node[] {
     return [...nodes].sort((a, b) => {
         if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1
-        return a.name.localeCompare(b.name, 'zh-Hans-CN')
+        return ZH_COLLATOR.compare(a.name, b.name)
     })
 }
 
 /**
- * 默认展开层级：初始只展开最上面几层，避免导航栏一屏铺满
+ * 默认展开层级：初始只展开根层，避免大工程打开弹窗时一次展开过多导航节点
  * @param nodes 当前层节点
- * @param layers 需要展开的层数，缺省两层
+ * @param layers 需要展开的层数，缺省一层
  * @param depth 当前层级，根为 0
  * @returns 默认展开目录 key 集合
  */
 export function defaultExpanded(
     nodes: ExplorerFacade.Node[],
-    layers = 2,
+    layers = 1,
     depth = 0
 ): Set<string> {
     const keys = new Set<string>()

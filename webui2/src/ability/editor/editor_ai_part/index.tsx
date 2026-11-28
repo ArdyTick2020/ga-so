@@ -5,11 +5,12 @@
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
+import { Modal } from 'antd'
 import { SidebarRegistry } from '@/workbench/sidebar'
 import { ensureRightPanelWidth } from '@/workbench/content'
 import { onReferenceToChat, onSelectionToChat } from '../shared/bus'
 import { AiChatPanel } from './templete'
-import { addReference, addSelectionRef, toggleSearch } from './logic'
+import { addReference, addSelectionRef, clearChatHistory, toggleSearch } from './logic'
 
 /// 面板 key：与左侧工作区面板共存于顶部区
 export const AI_PANEL_KEY = 'editor-ai'
@@ -54,6 +55,21 @@ export function registerAiPanel(): void {
                 icon: 'Search',
                 title: '搜索对话',
                 onClick: () => toggleSearch()
+            },
+            {
+                key: 'clear',
+                icon: 'Trash2',
+                title: '清空对话历史',
+                onClick: () => {
+                    Modal.confirm({
+                        title: '清空全部对话历史？',
+                        content: '将同步清理已保存的会话记录，此操作不可撤销。',
+                        okText: '清空',
+                        okButtonProps: { danger: true },
+                        cancelText: '取消',
+                        onOk: () => clearChatHistory()
+                    })
+                }
             },
             {
                 key: 'close',

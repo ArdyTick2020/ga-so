@@ -1,15 +1,18 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-25
- * @description 编辑器 LSP 补全源：随键入请求 /api/lsp/complete，支持并发中止、成员访问与语义排序
+ * @description 编辑器 LSP 补全源：高速非阻塞 /api/lsp/complete + 并发中止 + 超时本地兜底
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete'
 import { post } from '@/ability/core/request'
 
-/// 单次请求的字符上限：超过则不发送全文，交给后端读磁盘，避免每键几百 KB 上行
-const MAX_CONTENT = 200_000
+/// 单次请求的字符上限：超过则只发局部窗口给后端，避免几百 KB 大文件每次按键序列化卡顿
+const MAX_CONTENT = 160_000
+
+/// 单次 LSP 请求超时（ms）：超时立即退回本地补全，杜绝弹窗长时间无响应
+const LSP_TIMEOUT_MS = 2000
 
 /// 结果缓存：包含上下文片段，防止同位置不同前缀/成员表达式误命中旧缓存
 let cached: { key: string; items: Completion[]; hasItems: boolean } | null = null
@@ -39,6 +42,57 @@ const TYPE_BY_KIND: Record<string, string> = {
     property: 'property',
     module: 'namespace',
     snippet: 'text'
+}
+
+const JS_KEYWORDS = [
+    'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'default', 'delete',
+    'else', 'enum', 'export', 'extends', 'false', 'finally', 'for', 'from', 'function', 'if',
+    'implements', 'import', 'in', 'instanceof', 'interface', 'let', 'new', 'null', 'of', 'private',
+    'protected', 'public', 'readonly', 'return', 'static', 'super', 'switch', 'this', 'throw',
+    'true', 'try', 'type', 'typeof', 'undefined', 'var', 'void', 'while', 'yield'
+]
+
+/**
+ * 本地快速兜底补全：当网络/后端短暂不可用或超时时秒出当前文档标识符与关键字
+ */
+function localFallbackCompletions(context: CompletionContext, word: string, ext?: string): CompletionResult | null {
+    const doc = context.state.doc
+    const windowRadius = 20_000
+    const start = Math.max(0, context.pos - windowRadius)
+    const end = Math.min(doc.length, context.pos + windowRadius)
+    const slice = doc.sliceString(start, end)
+    const lowerWord = word.toLowerCase()
+    const seen = new Set<string>()
+    const options: Completion[] = []
+
+    const re = /\b[A-Za-z_$][A-Za-z0-9_$]{1,48}\b/g
+    let match: RegExpExecArray | null = re.exec(slice)
+    while (match) {
+        const token = match[0]
+        if (token !== word && !seen.has(token) && (!lowerWord || token.toLowerCase().includes(lowerWord))) {
+            seen.add(token)
+            options.push({ label: token, type: 'variable', boost: 0 })
+            if (options.length >= 40) break
+        }
+        match = re.exec(slice)
+    }
+
+    const lowerExt = (ext ?? '').toLowerCase()
+    if (!lowerExt || ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'].includes(lowerExt)) {
+        for (const kw of JS_KEYWORDS) {
+            if (!seen.has(kw) && (!lowerWord || kw.startsWith(lowerWord))) {
+                seen.add(kw)
+                options.push({ label: kw, type: 'keyword', detail: 'keyword', boost: -10 })
+            }
+        }
+    }
+
+    if (!options.length) return null
+    return {
+        from: context.pos - word.length,
+        options,
+        validFor: /^[A-Za-z0-9_$]*$/
+    }
 }
 
 /**
@@ -74,6 +128,7 @@ export function createLspSource(docKey: string, ext?: string) {
         activeController?.abort()
         const controller = new AbortController()
         activeController = controller
+        const timeoutTimer = window.setTimeout(() => controller.abort(), LSP_TIMEOUT_MS)
         context.addEventListener('abort', () => controller.abort(), { onDocChange: true })
 
         const doc = context.state.doc
@@ -85,8 +140,11 @@ export function createLspSource(docKey: string, ext?: string) {
         }
 
         try {
-            const result = await post<LspResponse>('/lsp/complete', payload, { signal: controller.signal })
-            if (controller.signal.aborted || context.aborted) return null
+            const result = await post<LspResponse>('/lsp/complete', payload, {
+                signal: controller.signal,
+                timeout: LSP_TIMEOUT_MS
+            })
+            if (context.aborted) return null
             const items: Completion[] = result.items.map(item => ({
                 label: item.label,
                 apply: item.insertText ?? item.label,
@@ -101,13 +159,14 @@ export function createLspSource(docKey: string, ext?: string) {
                 ? {
                     from,
                     options: items,
-                    // 仅在存在候选时允许 CodeMirror 本地快速过滤；空结果不锁死 validFor
                     validFor: /^[A-Za-z0-9_$]*$/
                 }
                 : { from, options: [] }
         } catch {
-            return null
+            if (context.aborted) return null
+            return localFallbackCompletions(context, word, ext)
         } finally {
+            window.clearTimeout(timeoutTimer)
             if (activeController === controller) activeController = null
         }
     }

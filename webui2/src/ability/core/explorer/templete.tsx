@@ -1,11 +1,11 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description 资源管理器模板：工具条 + 导航树 + 图标视图 + 状态栏
+ * @description 资源管理器模板：工具条 + 导航树 + 图标视图（分片增量加载）+ 状态栏
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
-import { Fragment } from 'react'
+import { Fragment, useEffect, useRef } from 'react'
 import { Lucide } from '@/components/lucide'
 import type { ExplorerProxyData } from './declare'
 
@@ -18,7 +18,26 @@ const INDENT = 'var(--wb-space-lg)'
  * @returns 资源管理器节点
  */
 export function ExplorerTemplete({ proxyData }: { proxyData: ExplorerProxyData }) {
-    const { view, crumbs, navRows, items } = proxyData
+    const { view, crumbs, navRows, items, totalCount, hasMore, loading } = proxyData
+    const sentinelRef = useRef<HTMLDivElement>(null)
+    const contentRef = useRef<HTMLElement>(null)
+
+    useEffect(() => {
+        if (!hasMore) return
+        const sentinel = sentinelRef.current
+        const root = contentRef.current
+        if (!sentinel || !root || typeof IntersectionObserver === 'undefined') return
+        const observer = new IntersectionObserver(
+            entries => {
+                if (entries.some(entry => entry.isIntersecting)) {
+                    proxyData.loadMore()
+                }
+            },
+            { root, rootMargin: '200px' }
+        )
+        observer.observe(sentinel)
+        return () => observer.disconnect()
+    }, [hasMore, items.length, proxyData])
 
     return (
         <div className="explorer">
@@ -149,6 +168,7 @@ export function ExplorerTemplete({ proxyData }: { proxyData: ExplorerProxyData }
                 </nav>
 
                 <section
+                    ref={contentRef}
                     className={
                         view === 'grid'
                             ? 'explorer__content explorer__content--grid wb-scrollbar'
@@ -163,44 +183,53 @@ export function ExplorerTemplete({ proxyData }: { proxyData: ExplorerProxyData }
                     }}
                 >
                     {items.length ? (
-                        items.map(item => {
-                            const folder = item.node.kind === 'folder'
-                            return (
-                                <div
-                                    key={item.node.key}
-                                    className={
-                                        item.selected
-                                            ? 'explorer__tile explorer__tile--selected'
-                                            : 'explorer__tile'
-                                    }
-                                    role="option"
-                                    aria-selected={item.selected}
-                                    title={item.node.name}
-                                    onClick={() => proxyData.selectItem(item.node)}
-                                    onDoubleClick={() => proxyData.openItem(item.node)}
-                                    onContextMenu={event => {
-                                        if (!proxyData.openContextMenu) return
-                                        event.preventDefault()
-                                        event.stopPropagation()
-                                        proxyData.openContextMenu(item.node, event.clientX, event.clientY)
-                                    }}
-                                >
-                                    <span
+                        <>
+                            {items.map(item => {
+                                const folder = item.node.kind === 'folder'
+                                return (
+                                    <div
+                                        key={item.node.key}
                                         className={
-                                            folder
-                                                ? 'explorer__tile-icon explorer__tile-icon--folder'
-                                                : 'explorer__tile-icon'
+                                            item.selected
+                                                ? 'explorer__tile explorer__tile--selected'
+                                                : 'explorer__tile'
                                         }
+                                        role="option"
+                                        aria-selected={item.selected}
+                                        title={item.node.name}
+                                        onClick={() => proxyData.selectItem(item.node)}
+                                        onDoubleClick={() => proxyData.openItem(item.node)}
+                                        onContextMenu={event => {
+                                            if (!proxyData.openContextMenu) return
+                                            event.preventDefault()
+                                            event.stopPropagation()
+                                            proxyData.openContextMenu(item.node, event.clientX, event.clientY)
+                                        }}
                                     >
-                                        <Lucide icon={folder ? 'Folder' : 'FileText'} />
-                                    </span>
-                                    <span className="explorer__tile-name">{item.node.name}</span>
-                                    <span className="explorer__tile-meta">
-                                        {folder ? '文件夹' : item.node.ext ?? '文件'}
-                                    </span>
+                                        <span
+                                            className={
+                                                folder
+                                                    ? 'explorer__tile-icon explorer__tile-icon--folder'
+                                                    : 'explorer__tile-icon'
+                                            }
+                                        >
+                                            <Lucide icon={folder ? 'Folder' : 'FileText'} />
+                                        </span>
+                                        <span className="explorer__tile-name">{item.node.name}</span>
+                                        <span className="explorer__tile-meta">
+                                            {folder ? '文件夹' : item.node.ext ?? '文件'}
+                                        </span>
+                                    </div>
+                                )
+                            })}
+                            {hasMore ? (
+                                <div ref={sentinelRef} className="explorer__more">
+                                    <button type="button" className="explorer__more-btn" onClick={proxyData.loadMore}>
+                                        继续显示更多（已展示 {items.length} / {totalCount} 项）
+                                    </button>
                                 </div>
-                            )
-                        })
+                            ) : null}
+                        </>
                     ) : (
                         <div className="explorer__empty">{proxyData.emptyText}</div>
                     )}
@@ -208,7 +237,7 @@ export function ExplorerTemplete({ proxyData }: { proxyData: ExplorerProxyData }
             </div>
 
             <div className="explorer__status">
-                <span>{items.length} 个项目</span>
+                <span>{loading ? '加载中…' : hasMore ? `已展示 ${items.length} / ${totalCount} 个项目` : `${totalCount} 个项目`}</span>
                 <span>{proxyData.hint}</span>
             </div>
         </div>

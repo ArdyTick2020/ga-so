@@ -221,8 +221,8 @@
    新增组件直接用 --font-size-*，不要再写死像素值。
    ============================================================ */
 :root {
-  /* 以 15px 为标尺，整体缩放在 14–16px 之间收敛，其余层级由 base 推导 */
-  --font-size-base: clamp(14px, calc(15px * var(--wb-scale, 1)), 16px);
+  /* 以 16px 为标尺，整体缩放在 15–17.5px 之间收敛，界面整体字号更清晰舒展（编辑器正文字号仍独立走设置） */
+  --font-size-base: clamp(15px, calc(16px * var(--wb-scale, 1)), 17.5px);
   --font-size-sm: calc(var(--font-size-base) - 1px);
   --font-size-xs: calc(var(--font-size-base) - 2px);
   --font-size-xxs: calc(var(--font-size-base) - 3px);

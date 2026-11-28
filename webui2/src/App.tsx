@@ -11,7 +11,7 @@ import {
 } from '@/ability/editor'
 // 公共设置：模块加载即注册「模型配置」分区
 import '@/ability/core/setting_default'
-import { readWorkspaceRoots } from '@/ability/editor/request'
+import { loadWorkspaceChildren, readWorkspaceRoots } from '@/ability/editor/request'
 
 function App() {
     /// 工作区树由请求返回：资源管理器弹窗直接消费同一份缓存
@@ -24,6 +24,7 @@ function App() {
                 roots={roots}
                 onConfirm={handleExplorerConfirm}
                 onContextMenu={handleExplorerContextMenu}
+                onLoadChildren={key => loadWorkspaceChildren(key)}
             />
             <SettingsDialog />
             <ContextMenuHost />

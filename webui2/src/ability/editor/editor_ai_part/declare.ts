@@ -74,6 +74,8 @@ export interface AiMessage {
     id: string
     role: 'user' | 'assistant'
     content: string
+    rawPrompt?: string
+    isWelcome?: boolean
     ts: number
     seq?: number
     failed?: boolean

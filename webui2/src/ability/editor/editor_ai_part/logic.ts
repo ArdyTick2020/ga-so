@@ -1,7 +1,7 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description AI 侧栏逻辑：pi-agent SSE 流式对话、只读 / 可写模式、改动暂存、引用胶囊与上下文搜索
+ * @description AI 侧栏逻辑：pi-agent SSE 流式对话、历史自动恢复、单条删除/清空/重新生成、智能代码应用
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
@@ -9,11 +9,14 @@ import { onRef } from '@/utils'
 import { ContentRegistry } from '@/workbench/content'
 import { get, post } from '@/ability/core/request'
 import {
+    createEntry,
     deleteEntry,
     findWorkspaceNode,
+    listIndexedFiles,
     readFileContent,
     readWorkspace,
     refreshWorkspace,
+    resolveWorkspaceKey,
     writeFileContent
 } from '../request'
 import {
@@ -23,11 +26,17 @@ import {
     discardStagedEdit,
     openDiffTab,
     openEditorFile,
+    openFileAtLocation,
+    readActiveDocument,
+    readDraft,
+    readEditorSelection,
     readStagedEdits,
     stageCodeToActiveEditor,
     stageEditorText
 } from '../editor_core_part'
 import { diffLines, diffStat } from '../shared/diff'
+import { applyCodeBlockToBaseline } from './code-render'
+import type { ParsedCodeBlock } from './code-render'
 import type {
     AiCard,
     AiChatView,
@@ -38,6 +47,7 @@ import type {
     AiModelOption,
     AiSearchHit,
     AiSelectionRef,
+    AiTool,
     ChangeStatus
 } from './declare'
 
@@ -83,6 +93,24 @@ interface AiState {
     revision: number
 }
 
+interface SerializedAssistantPart {
+    type?: string
+    text?: string
+    name?: string
+    arguments?: Record<string, unknown>
+}
+
+interface SerializedMessage {
+    role?: string
+    text?: string
+    seq?: number
+    timestamp?: number
+    parts?: SerializedAssistantPart[]
+    errorMessage?: string | null
+    toolName?: string
+    isError?: boolean
+}
+
 /// /api/agent/state 的关键字段
 interface AgentState {
     model?: string
@@ -92,7 +120,7 @@ interface AgentState {
     busy?: boolean
     cwd?: string
     vision?: boolean
-    messages?: Array<{ role?: string; seq?: number }>
+    messages?: SerializedMessage[]
 }
 
 /// SSE 事件负载
@@ -105,7 +133,7 @@ interface EventPayload {
     exists?: boolean
     isError?: boolean
     durationMs?: number
-    messages?: Array<{ role?: string; seq?: number }>
+    messages?: SerializedMessage[]
     model?: string
     modelId?: string
     thinkingLevel?: string
@@ -114,12 +142,15 @@ interface EventPayload {
     message?: string
 }
 
-/// 欢迎语：一句话说清能力与两种模式
-const WELCOME: AiMessage = {
-    id: 'welcome',
-    role: 'assistant',
-    content: '我是你的编码助手。可以读取工作区代码与图片，直接改文件并给出 diff。Agent 模式会暂存改动，等你确认应用；Chat 模式只讨论、不改文件。',
-    ts: Date.now()
+/// 欢迎语：仅在对话为空时展示
+function makeWelcome(): AiMessage {
+    return {
+        id: 'welcome',
+        role: 'assistant',
+        isWelcome: true,
+        content: '我是你的编码助手。可以读取工作区代码与图片，直接改文件并给出 diff。Agent 模式会暂存改动，等你确认应用；Chat 模式只讨论、不改文件。',
+        ts: Date.now()
+    }
 }
 
 /**
@@ -136,7 +167,7 @@ const restoreMode = (): AiMode => {
 
 /// 会话状态：改属性即触发订阅，revision 驱动模板重渲
 const state = (onRef<AiState>({
-    messages: [WELCOME],
+    messages: [makeWelcome()],
     sending: false,
     busy: false,
     mode: restoreMode(),
@@ -177,7 +208,7 @@ const nextId = (): string => `ai-${Date.now()}-${Math.random().toString(36).slic
 /// 当前轮助手消息 id：delta / 工具事件都往这里写
 let activeAssistant = ''
 
-/// 本地会话开始前，服务端已有的用户消息数：用于推算撤回序号
+/// 本地会话开始前，服务端已有的用户消息数（已全量恢复历史后归零）
 let baseUserSeq = 0
 
 /// 是否已与服务端同步过一次基础状态
@@ -285,12 +316,157 @@ function refPromptPath(key: string): string {
  */
 function toolSummary(name: string, args: Record<string, unknown>): string {
     if (name === 'bash' && typeof args.command === 'string') return args.command
+    if (name === 'grep' && typeof args.pattern === 'string') return args.pattern
     if (typeof args.path === 'string') {
         const key = toKey(args.path)
         return key ? key.split('/').pop() || key : args.path
     }
     if (typeof args.query === 'string') return args.query
     return ''
+}
+
+/**
+ * 解析持久化恢复的用户消息，将上下文包装段落还原为清爽的引用胶囊
+ */
+function parseStoredUserMessage(rawText: string): {
+    content: string
+    refs: AiFileRef[]
+    selections: AiSelectionRef[]
+} {
+    let remaining = rawText.replace(/\n\n用户附带了图片（路径：[^\n）]+）[^\n]*/g, '').trim()
+    const refs: AiFileRef[] = []
+    const selections: AiSelectionRef[] = []
+
+    const refMatch = /^请参考以下[^\n]+：\n((?:- [^\n]+\n?)+)(?:\n\n)?/.exec(remaining)
+    if (refMatch) {
+        const lines = refMatch[1].trim().split('\n')
+        for (const line of lines) {
+            const p = line.replace(/^- /, '').trim()
+            if (!p) continue
+            const isDir = p.endsWith('/')
+            const clean = p.replace(/\/$/, '')
+            const key = resolveWorkspaceKey(clean)
+            refs.push({
+                path: key || clean,
+                name: clean.split('/').pop() || clean,
+                kind: isDir ? 'folder' : 'file'
+            })
+        }
+        remaining = remaining.slice(refMatch[0].length).trim()
+    }
+
+    const selMatch = /^用户框选了以下代码：\n([\s\S]*?)(?:\n\n([\s\S]*))?$/.exec(remaining)
+    if (selMatch && selMatch[1].includes('```')) {
+        const blockSection = selMatch[1]
+        const fenceRe = /```[^\n]*\n\/\/ ([^\n:]+):(\d+)-(\d+)\n([\s\S]*?)\n```/g
+        let m: RegExpExecArray | null = fenceRe.exec(blockSection)
+        let matchedAny = false
+        while (m) {
+            matchedAny = true
+            const filePath = resolveWorkspaceKey(m[1]) || m[1]
+            selections.push({
+                id: nextId(),
+                path: filePath,
+                name: m[1].split('/').pop() || m[1],
+                from: Number(m[2]),
+                to: Number(m[3]),
+                code: m[4]
+            })
+            m = fenceRe.exec(blockSection)
+        }
+        if (matchedAny) {
+            remaining = (selMatch[2] ?? '').trim()
+        }
+    }
+
+    return {
+        content: remaining || '请查看附加的上下文',
+        refs,
+        selections
+    }
+}
+
+/**
+ * 把后端 session.jsonl 序列化出来的历史消息恢复成前端消息列表
+ * 合并同一轮内的多条 assistant / toolResult，确保刷新/重开应用后历史完整呈现
+ */
+function hydrateMessages(serverMessages: SerializedMessage[]): AiMessage[] {
+    const out: AiMessage[] = []
+    let currentAssistant: AiMessage | null = null
+
+    for (const item of serverMessages) {
+        if (!item) continue
+        const ts = typeof item.timestamp === 'number' ? item.timestamp : Date.now()
+        if (item.role === 'user') {
+            currentAssistant = null
+            const raw = typeof item.text === 'string' ? item.text : ''
+            const parsed = parseStoredUserMessage(raw)
+            out.push({
+                id: nextId(),
+                role: 'user',
+                content: parsed.content,
+                rawPrompt: raw,
+                ts,
+                seq: typeof item.seq === 'number' ? item.seq : undefined,
+                ...(parsed.refs.length ? { refs: parsed.refs } : {}),
+                ...(parsed.selections.length ? { selections: parsed.selections } : {})
+            })
+            continue
+        }
+
+        if (item.role === 'assistant') {
+            if (!currentAssistant) {
+                currentAssistant = {
+                    id: nextId(),
+                    role: 'assistant',
+                    content: '',
+                    ts,
+                    tools: []
+                }
+                out.push(currentAssistant)
+            } else {
+                currentAssistant.ts = ts
+            }
+
+            const parts = Array.isArray(item.parts) ? item.parts : []
+            for (const part of parts) {
+                if (part.type === 'thinking' && part.text) {
+                    currentAssistant.thinking = (currentAssistant.thinking ?? '') + part.text
+                } else if (part.type === 'toolCall' && part.name) {
+                    const tool: AiTool = {
+                        id: nextId(),
+                        name: part.name,
+                        summary: toolSummary(part.name, part.arguments ?? {}),
+                        status: 'done'
+                    }
+                    currentAssistant.tools = [...(currentAssistant.tools ?? []), tool]
+                } else if (part.type === 'text' && part.text) {
+                    currentAssistant.content += part.text
+                }
+            }
+            if (item.errorMessage) {
+                currentAssistant.failed = true
+                if (!currentAssistant.content) {
+                    currentAssistant.content = `请求失败：${item.errorMessage}`
+                }
+            }
+            continue
+        }
+
+        if (item.role === 'toolResult' && currentAssistant?.tools?.length) {
+            const tools = currentAssistant.tools
+            const match = tools.slice().reverse().find(t => t.name === item.toolName) ?? tools[tools.length - 1]
+            if (match && item.isError) match.status = 'error'
+        }
+    }
+
+    return out.filter(msg => (
+        msg.role === 'user'
+        || Boolean(msg.content)
+        || Boolean(msg.thinking)
+        || Boolean(msg.tools?.length)
+        || Boolean(msg.failed)
+    ))
 }
 
 /**
@@ -330,13 +506,14 @@ function ensureActive(): AiMessage {
  */
 function pushUser(
     text: string,
-    meta: { refs?: AiFileRef[]; selections?: AiSelectionRef[]; images?: AiImageRef[] }
+    meta: { refs?: AiFileRef[]; selections?: AiSelectionRef[]; images?: AiImageRef[]; rawPrompt?: string }
 ): void {
     const count = state.messages.filter(item => item.role === 'user').length
     state.messages.push({
         id: nextId(),
         role: 'user',
         content: text,
+        rawPrompt: meta.rawPrompt,
         ts: Date.now(),
         seq: baseUserSeq + count,
         ...(meta.refs?.length ? { refs: meta.refs } : {}),
@@ -402,7 +579,7 @@ function setCardStatus(messageId: string, path: string, status: ChangeStatus): v
 }
 
 /**
- * 把服务端状态写进面板
+ * 把服务端状态写进面板：首次启动自动恢复完整历史消息
  * @param info /api/agent/state 返回值
  */
 function applyState(info: AgentState): void {
@@ -414,29 +591,33 @@ function applyState(info: AgentState): void {
     if (typeof info.vision === 'boolean') state.vision = info.vision
     state.busy = !!info.busy
     if (!baseReady) {
-        baseUserSeq = Array.isArray(info.messages)
-            ? info.messages.filter(item => item && item.role === 'user').length
-            : 0
+        const serverMsgs = Array.isArray(info.messages) ? info.messages : []
+        const restored = hydrateMessages(serverMsgs)
+        if (restored.length) {
+            state.messages = restored
+        } else {
+            state.messages = [makeWelcome()]
+        }
+        baseUserSeq = 0
         baseReady = true
     }
     bump()
 }
 
 /**
- * 同步基础状态：模型列表、工作区根与历史序号
+ * 同步基础状态：模型列表、工作区根与历史对话恢复
  */
 export async function ensureState(): Promise<void> {
     if (baseReady) return
     if (loading) return loading
     loading = (async () => {
         try {
-            const info = await get<AgentState>('/agent/state')
-            applyState(info)
-            // 工作区根用于把工具路径换算成节点 key：没有则补拉一次
+            // 先确保工作区根存在，方便恢复消息里的文件路径高亮与引用胶囊
             if (!readWorkspace()) {
                 await refreshWorkspace()
-                bump()
             }
+            const info = await get<AgentState>('/agent/state')
+            applyState(info)
         } catch (error) {
             state.error = error instanceof Error ? error.message : '读取 AI 状态失败'
             bump()
@@ -733,7 +914,7 @@ function onConfirmRequest(payload: EventPayload): void {
  */
 function dropEmpty(): void {
     const last = state.messages[state.messages.length - 1]
-    if (!last || last.role !== 'assistant' || last.id === 'welcome') return
+    if (!last || last.role !== 'assistant' || last.isWelcome) return
     if (last.content || last.thinking || last.tools?.length || last.cards?.length || last.failed) return
     state.messages.pop()
 }
@@ -806,6 +987,15 @@ function buildPrompt(text: string, refs: AiFileRef[], selections: AiSelectionRef
 }
 
 /**
+ * 去掉欢迎语：当用户发出第一条真实对话时移除欢迎占位消息
+ */
+function stripWelcome(): void {
+    if (state.messages.length === 1 && state.messages[0].isWelcome) {
+        state.messages.splice(0, 1)
+    }
+}
+
+/**
  * 发送消息：交给 pi-agent，回复通过 SSE 流式回来；支持纯附件/纯图片发送
  * @param message 用户输入
  */
@@ -820,8 +1010,9 @@ export async function sendMessage(message: string): Promise<void> {
 
     connectAgent()
     await ensureState()
+    stripWelcome()
     resetCapture()
-    pushUser(displayText, { refs, selections, images })
+    pushUser(displayText, { refs, selections, images, rawPrompt: prompt })
     state.references = []
     state.selections = []
     state.images = []
@@ -1025,7 +1216,8 @@ export async function regenerateMessage(messageId: string): Promise<void> {
     await ensureState()
     const user = state.messages[userIndex]
     const seq = typeof user.seq === 'number' ? user.seq : 0
-    const promptText = buildPrompt(user.content, user.refs ?? [], user.selections ?? [])
+    const promptText = user.rawPrompt || buildPrompt(user.content, user.refs ?? [], user.selections ?? [])
+    const images = user.images ?? []
     dropCards(state.messages.slice(userIndex + 1))
     state.messages.splice(userIndex + 1)
     resetCapture()
@@ -1034,7 +1226,20 @@ export async function regenerateMessage(messageId: string): Promise<void> {
     state.error = ''
     bump()
     try {
-        await post('/agent/rewind', { seq, text: promptText, mode: state.mode })
+        await post('/agent/rewind', {
+            seq,
+            text: promptText,
+            mode: state.mode,
+            imagePaths: images.map(item => item.path),
+            images: state.vision
+                ? images
+                    .filter(item => Boolean(item.dataUrl))
+                    .map(item => ({
+                        data: item.dataUrl.split(',')[1] ?? '',
+                        mimeType: item.dataUrl.slice(5, item.dataUrl.indexOf(';'))
+                    }))
+                : []
+        })
     } catch (error) {
         failRun(error)
     }
@@ -1057,9 +1262,11 @@ export async function regenerateEdited(messageId: string, content: string): Prom
     await ensureState()
     const seq = typeof user.seq === 'number' ? user.seq : 0
     const promptText = buildPrompt(text, user.refs ?? [], user.selections ?? [])
+    const images = user.images ?? []
     dropCards(state.messages.slice(index + 1))
     state.messages.splice(index + 1)
     user.content = text
+    user.rawPrompt = promptText
     user.ts = Date.now()
     resetCapture()
     startAssistant()
@@ -1067,9 +1274,115 @@ export async function regenerateEdited(messageId: string, content: string): Prom
     state.error = ''
     bump()
     try {
-        await post('/agent/rewind', { seq, text: promptText, mode: state.mode })
+        await post('/agent/rewind', {
+            seq,
+            text: promptText,
+            mode: state.mode,
+            imagePaths: images.map(item => item.path),
+            images: state.vision
+                ? images
+                    .filter(item => Boolean(item.dataUrl))
+                    .map(item => ({
+                        data: item.dataUrl.split(',')[1] ?? '',
+                        mimeType: item.dataUrl.slice(5, item.dataUrl.indexOf(';'))
+                    }))
+                : []
+        })
     } catch (error) {
         failRun(error)
+    }
+}
+
+/**
+ * 删除单条用户轮次或单条助手消息，同步持久化至服务端会话历史
+ */
+export async function deleteAiMessage(messageId: string): Promise<void> {
+    if (state.sending || state.busy) return
+    const index = state.messages.findIndex(item => item.id === messageId)
+    if (index < 0) return
+    const target = state.messages[index]
+    if (target.isWelcome) return
+
+    await ensureState()
+
+    if (target.role === 'user') {
+        const seq = typeof target.seq === 'number' ? target.seq : -1
+        let turnEnd = index + 1
+        while (turnEnd < state.messages.length && state.messages[turnEnd].role !== 'user') {
+            turnEnd += 1
+        }
+        const removed = state.messages.slice(index, turnEnd)
+        dropCards(removed)
+        state.messages.splice(index, turnEnd - index)
+        if (!state.messages.length) state.messages.push(makeWelcome())
+        bump()
+
+        if (seq >= 0) {
+            try {
+                const res = await post<{ messages?: SerializedMessage[] }>('/agent/delete', {
+                    seq,
+                    target: 'turn'
+                })
+                if (Array.isArray(res.messages)) {
+                    syncSeq(res.messages)
+                    bump()
+                }
+            } catch (error) {
+                state.error = error instanceof Error ? error.message : '删除消息失败'
+                bump()
+            }
+        }
+        return
+    }
+
+    // 助手消息：找到所属的用户消息 seq，仅删除该助手回复
+    let userIndex = index - 1
+    while (userIndex >= 0 && state.messages[userIndex].role !== 'user') userIndex -= 1
+    const seq = userIndex >= 0 && typeof state.messages[userIndex].seq === 'number'
+        ? state.messages[userIndex].seq!
+        : -1
+
+    dropCards([target])
+    state.messages.splice(index, 1)
+    if (!state.messages.length) state.messages.push(makeWelcome())
+    bump()
+
+    if (seq >= 0) {
+        try {
+            const res = await post<{ messages?: SerializedMessage[] }>('/agent/delete', {
+                seq,
+                target: 'assistant'
+            })
+            if (Array.isArray(res.messages)) {
+                syncSeq(res.messages)
+                bump()
+            }
+        } catch (error) {
+            state.error = error instanceof Error ? error.message : '删除回复失败'
+            bump()
+        }
+    }
+}
+
+/**
+ * 清空全部对话历史（同步清理后端 session.jsonl）
+ */
+export async function clearChatHistory(): Promise<void> {
+    if (state.sending || state.busy) return
+    await ensureState()
+    dropCards(state.messages)
+    state.messages = [makeWelcome()]
+    state.error = ''
+    state.searchHits = []
+    state.searchQuery = ''
+    baseUserSeq = 0
+    activeAssistant = ''
+    bump()
+    try {
+        await post('/agent/clear', {})
+    } catch (error) {
+        state.error = error instanceof Error ? error.message : '清空历史失败'
+        bump()
     }
 }
 
@@ -1139,6 +1452,101 @@ export async function applyChange(messageId: string, path: string): Promise<void
     })
     card.status = 'staged'
     bump()
+}
+
+/**
+ * 将 AI 回复中的代码块应用到指定目标文件（无打开文件时也会自动打开并进入二次确认；未绑定路径时通知弹窗选文件）
+ */
+export async function applyCodeBlockToTarget(
+    block: ParsedCodeBlock,
+    explicitTargetPath?: string
+): Promise<{ ok: boolean; needsPicker?: boolean; path?: string; error?: string }> {
+    const rawTarget = explicitTargetPath?.trim() || block.targetPath.trim()
+    if (!rawTarget) {
+        const active = readActiveDocument()
+        if (!active) return { ok: false, needsPicker: true }
+        const sel = readEditorSelection(active.key)
+        const after = applyCodeBlockToBaseline(active.text, block, sel)
+        if (stageCodeToActiveEditor(after)) {
+            return { ok: true, path: active.key }
+        }
+        return { ok: false, needsPicker: true }
+    }
+
+    const key = resolveWorkspaceKey(rawTarget)
+    if (!key) return { ok: false, error: '无法解析目标文件路径' }
+
+    let node = findWorkspaceNode(key)
+    let created = false
+    if (!node) {
+        try {
+            const file = await readFileContent(key)
+            node = {
+                key: file.path,
+                name: file.path.split('/').pop() || file.path,
+                kind: 'file',
+                ext: file.ext
+            }
+        } catch {
+            const lastSlash = key.lastIndexOf('/')
+            const parentKey = lastSlash > 0 ? key.slice(0, lastSlash) : ''
+            const name = lastSlash > 0 ? key.slice(lastSlash + 1) : key
+            if (!parentKey || !name) {
+                return { ok: false, error: `目标路径不存在且无法自动创建：${rawTarget}` }
+            }
+            try {
+                node = await createEntry({ parent: parentKey, name, kind: 'file' })
+                created = true
+            } catch (err) {
+                return {
+                    ok: false,
+                    error: err instanceof Error ? err.message : `创建目标文件失败：${rawTarget}`
+                }
+            }
+        }
+    }
+
+    if (node.kind !== 'file') {
+        return { ok: false, error: `${node.name} 是目录，无法应用代码` }
+    }
+
+    await openEditorFile(node)
+    ContentRegistry.activate?.(node.key)
+    const baseline = readDraft(node.key)
+    const sel = readEditorSelection(node.key)
+    const after = applyCodeBlockToBaseline(baseline, block, sel)
+
+    stageEditorText({
+        path: node.key,
+        title: node.name,
+        before: baseline,
+        after,
+        onDiscard: created ? () => void removeCreatedFile(node!.key, true) : undefined
+    })
+
+    return { ok: true, path: node.key }
+}
+
+/**
+ * 打开代码引用位置：支持 file:line-line 等形式直接定位到编辑器内容区
+ */
+export async function openAiFileLocation(
+    rawPath: string,
+    startLine?: number,
+    endLine?: number
+): Promise<boolean> {
+    return openFileAtLocation(rawPath, startLine, endLine)
+}
+
+/**
+ * 列出可选工作区相对文件路径（供未指定文件时弹窗选择）
+ */
+export function listTargetFileCandidates(): string[] {
+    const workspace = readWorkspace()
+    const rootKey = workspace?.rootKey || ''
+    return listIndexedFiles()
+        .map(node => (rootKey && node.key.startsWith(`${rootKey}/`) ? node.key.slice(rootKey.length + 1) : node.key))
+        .sort()
 }
 
 /**

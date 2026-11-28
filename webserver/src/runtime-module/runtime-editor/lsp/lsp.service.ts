@@ -12,27 +12,32 @@ const INDEX_EXTENSIONS = new Set([
 	"css", "scss", "less", "html", "htm", "json", "md", "yml", "yaml", "toml", "sh", "bash", "sql",
 ]);
 
-/// 与资源管理器一致的不参与目录
+/// 与资源管理器一致的不参与目录（外加常见巨型缓存/虚拟环境目录）
 const IGNORED_DIRS = new Set([
-	"node_modules", ".git", "dist", "build", "coverage", ".cache", ".trae", ".screenshots",
-	".mini-pi", ".pi-agent", ".vscode", ".attachments", ".DS_Store", "__pycache__", ".idea", "target",
+	"node_modules", ".git", "dist", "build", "out", "coverage", ".cache", ".trae", ".screenshots",
+	".mini-pi", ".pi-agent", ".vscode", ".attachments", ".DS_Store", "__pycache__", ".idea",
+	"target", ".venv", "venv", "env", ".next", ".nuxt", ".turbo", ".pytest_cache",
 ]);
 
 /// 单文件参与建索引的体积上限与行数上限：巨型产物文件直接跳过
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_FILE_LINES = 12_000;
 
-/// 工作区参与建索引的文件数上限：超出后按目录顺序截断，保证首屏响应
-const MAX_FILES = 2_000;
+/// 单次 live 分析窗口上限：超过时只解析首部 + 光标附近窗口，保证补全 < 5ms
+const MAX_LIVE_WINDOW = 160_000;
+
+/// 工作区参与建索引的文件数上限与单目录遍历上限
+const MAX_FILES = 1_500;
+const MAX_DIR_ENTRIES = 2_000;
 
 /// 目录递归深度上限
-const MAX_DEPTH = 12;
+const MAX_DEPTH = 10;
 
-/// 索引全量重建的最小间隔（毫秒）：避免每次按键都扫盘
-const RESCAN_INTERVAL = 10_000;
+/// 后台索引最小重建间隔（毫秒）
+const RESCAN_INTERVAL = 60_000;
 
-/// 单个文件 mtime 校验间隔（毫秒）
-const VALIDATE_INTERVAL = 1_000;
+/// 每次事件循环让出前的并发文件批大小
+const SCAN_BATCH_SIZE = 16;
 
 /// 返回给前端的补全条数上限
 const MAX_ITEMS = 60;
@@ -283,7 +288,7 @@ const SYMBOL_RULES: Array<{ re: RegExp; kind: CompletionKind }> = [
 	{ re: /^\s*(--[A-Za-z0-9_-]+)\s*:/, kind: "property" },
 ];
 
-/// 通用标识符：长度 ≥ 2 才进词表，捕捉常见短变量名
+/// 通用标识符：长度 ≥ 2 才进词表
 const WORD_RE = /[A-Za-z_$][A-Za-z0-9_$]{1,}/g;
 
 /// 光标前缀：允许 $ _ @ 起始
@@ -304,11 +309,15 @@ interface Candidate extends CompletionItem {
 	name: string;
 }
 
+const RESERVED_WORDS = new Set([
+	"const", "let", "var", "function", "return", "true", "false",
+	"null", "undefined", "import", "export", "class", "this",
+]);
+
 /**
  * 轻量 LSP 服务：
- * - 扫描工作区建立「符号 + 词表」索引，按 mtime 增量刷新
- * - 补全时融合「当前实时编辑缓冲符号 → 成员补全 → 工作区声明符号 → 文档词表 → 语言关键字」
- * - 纯内存 + 文件系统读取，不依赖任何语言服务器进程，启动零成本、不会挂死
+ * - 补全热路径全内存计算（< 5ms），绝不阻塞等待全盘扫描或全文件 stat
+ * - 工作区索引在后台分批并发并让出事件循环，文件变动由增量通知与写入直接同步
  */
 @Injectable()
 export class LspService implements OnModuleDestroy {
@@ -317,26 +326,68 @@ export class LspService implements OnModuleDestroy {
 	private files = new Map<string, FileIndex>();
 	private scanning: Promise<void> | null = null;
 	private lastScanAt = 0;
-	private lastValidateAt = 0;
-	private timer: NodeJS.Timeout | null = null;
+	private rescanTimer: NodeJS.Timeout | null = null;
+	private periodicTimer: NodeJS.Timeout | null = null;
+	private initTimer: NodeJS.Timeout | null = null;
+	private destroyed = false;
 
 	constructor() {
-		void this.ensureIndex();
-		this.timer = setInterval(() => {
-			void this.ensureIndex(true);
-		}, 15_000);
-		this.timer.unref();
+		this.initTimer = setTimeout(() => {
+			this.scheduleBackgroundScan();
+		}, 120);
+		this.initTimer.unref();
+
+		this.periodicTimer = setInterval(() => {
+			this.scheduleBackgroundScan(true);
+		}, RESCAN_INTERVAL);
+		this.periodicTimer.unref();
 	}
 
 	onModuleDestroy(): void {
-		if (this.timer) clearInterval(this.timer);
-		this.timer = null;
+		this.destroyed = true;
+		if (this.initTimer) clearTimeout(this.initTimer);
+		if (this.rescanTimer) clearTimeout(this.rescanTimer);
+		if (this.periodicTimer) clearInterval(this.periodicTimer);
+		this.initTimer = null;
+		this.rescanTimer = null;
+		this.periodicTimer = null;
 	}
 
-	/** 标记工作区索引失效（文件增删改重命名后由 WorkspaceService 调用） */
+	/** 标记索引需要刷新：仅安排后台异步扫描，不阻塞任何正在到来的补全请求 */
 	invalidate(): void {
 		this.lastScanAt = 0;
-		this.lastValidateAt = 0;
+		this.debouncedBackgroundScan();
+	}
+
+	/** 增量更新单文件索引（由 WorkspaceService.writeFile 调用，微秒级） */
+	upsertFile(absOrKey: string, content: string): void {
+		const key = this.toKey(absOrKey);
+		if (!key) return;
+		const ext = this.extOf(key);
+		if (!INDEX_EXTENSIONS.has(ext) || content.length > MAX_FILE_BYTES) return;
+		const entry = buildFileIndex(key, Date.now(), Buffer.byteLength(content, "utf8"), content);
+		if (entry) this.files.set(key, entry);
+	}
+
+	/** 增量删除文件或目录前缀索引 */
+	removePath(absOrKey: string): void {
+		const key = this.toKey(absOrKey);
+		if (!key) return;
+		this.files.delete(key);
+		const prefix = `${key}/`;
+		for (const k of this.files.keys()) {
+			if (k.startsWith(prefix)) this.files.delete(k);
+		}
+	}
+
+	/** 磁盘文件变动回调（由 WorkspaceWatchService 推送） */
+	handleDiskEvents(fileKeys: string[], dirKeys: string[], fullRefresh: boolean): void {
+		if (fullRefresh || dirKeys.length > 0) {
+			this.debouncedBackgroundScan();
+			return;
+		}
+		if (!fileKeys.length) return;
+		void this.refreshChangedFiles(fileKeys.slice(0, 40));
 	}
 
 	/** 索引规模：健康检查与冒烟测试读 */
@@ -347,10 +398,14 @@ export class LspService implements OnModuleDestroy {
 	}
 
 	/**
-	 * 计算补全：实时解析当前编辑器缓冲，融合成员补全 / 当前文件 / 工作区符号 / 关键字
+	 * 计算补全：纯内存 + 仅必要时读单文件磁盘，绝不等待全工作区扫描
 	 */
 	async complete(req: CompleteRequest): Promise<CompleteResponse> {
-		await this.ensureIndex();
+		const startedAt = performance.now();
+		if (!this.scanning && (this.lastScanAt === 0 || Date.now() - this.lastScanAt > RESCAN_INTERVAL)) {
+			this.scheduleBackgroundScan();
+		}
+
 		const key = this.toKey(req.path);
 		const ext = this.extOf(key);
 
@@ -370,10 +425,11 @@ export class LspService implements OnModuleDestroy {
 			Boolean(memberMatch) || /[.)\]]\s*$/.test(before.slice(0, before.length - prefix.length));
 		const receiver = memberMatch?.[1] ?? "";
 
-		// 始终基于实时编辑中的 content 提取符号与词表，避免已保存缓存掩盖刚写的代码
-		const lines = content.split("\n");
-		const liveSymbols = extractSymbols(content, lines);
-		const liveWords = extractWords(content);
+		// 大文件时聚焦首部与光标窗口提取符号，避免毫秒级瓶颈
+		const sample = sliceFocusWindow(content, caret);
+		const lines = sample.split("\n");
+		const liveSymbols = extractSymbols(sample, lines);
+		const liveWords = extractWords(sample);
 		if (key) {
 			const prev = this.files.get(key);
 			this.files.set(key, {
@@ -404,9 +460,9 @@ export class LspService implements OnModuleDestroy {
 				}
 			}
 
-			// 从当前文件提取对象字面量字段 / class 方法 / interface 属性
+			// 从当前窗口提取对象字面量字段 / class 方法 / interface 属性
 			if (receiver) {
-				for (const prop of extractObjectMembers(content, receiver)) {
+				for (const prop of extractObjectMembers(sample, receiver)) {
 					if (!accept(prop.name, prefix)) continue;
 					push(candidates, seen, {
 						label: prop.name,
@@ -447,7 +503,7 @@ export class LspService implements OnModuleDestroy {
 				});
 			}
 		} else {
-			// B) 常规标识符补全：当前文件符号 → 导入/参数 → 当前文件词表 → 工作区符号 → 语言关键字
+			// B) 常规标识符补全：当前文件符号 → 跨文件工作区符号 → 当前文件词表 → 语言关键字
 			for (const symbol of liveSymbols) {
 				if (!accept(symbol.name, prefix)) continue;
 				push(candidates, seen, {
@@ -461,7 +517,7 @@ export class LspService implements OnModuleDestroy {
 				});
 			}
 
-			// 跨文件工作区符号
+			// 跨文件工作区符号（直读内存缓存）
 			if (prefix.length >= 1) {
 				for (const file of this.files.values()) {
 					if (file.key === key) continue;
@@ -476,7 +532,9 @@ export class LspService implements OnModuleDestroy {
 							name: symbol.name,
 							boost: 32,
 						});
+						if (candidates.length >= MAX_ITEMS * 3) break;
 					}
+					if (candidates.length >= MAX_ITEMS * 3) break;
 				}
 			}
 
@@ -516,51 +574,95 @@ export class LspService implements OnModuleDestroy {
 			.slice(0, MAX_ITEMS)
 			.map(toItem);
 
-		return { items, prefix, stats: this.stats() };
+		return {
+			items,
+			prefix,
+			stats: this.stats(),
+			elapsedMs: Math.round((performance.now() - startedAt) * 100) / 100,
+		};
 	}
 
-	/** 确保索引可用：并发请求只扫一次 */
-	private async ensureIndex(force = false): Promise<void> {
-		if (this.scanning) return this.scanning;
-		if (!force && this.files.size && Date.now() - this.lastScanAt < RESCAN_INTERVAL) {
-			await this.validate();
-			return;
-		}
+	/** 节流安排后台全量扫描 */
+	private debouncedBackgroundScan(): void {
+		if (this.destroyed || this.rescanTimer) return;
+		this.rescanTimer = setTimeout(() => {
+			this.rescanTimer = null;
+			this.scheduleBackgroundScan(true);
+		}, 1_500);
+		this.rescanTimer.unref();
+	}
+
+	/** 启动后台异步扫描（fire-and-forget，不阻塞请求） */
+	private scheduleBackgroundScan(force = false): void {
+		if (this.destroyed || this.scanning) return;
+		if (!force && this.files.size > 0 && Date.now() - this.lastScanAt < RESCAN_INTERVAL) return;
 		this.scanning = this.scan().finally(() => {
 			this.scanning = null;
 		});
-		return this.scanning;
 	}
 
-	/** 全量扫描工作区：按体积 / 数量 / 深度三重上限截断 */
+	/** 增量刷新少数变动的文件 */
+	private async refreshChangedFiles(fileKeys: string[]): Promise<void> {
+		for (const raw of fileKeys) {
+			if (this.destroyed) return;
+			const key = this.toKey(raw);
+			if (!key) continue;
+			const ext = this.extOf(key);
+			if (!INDEX_EXTENSIONS.has(ext)) continue;
+			const abs = this.toAbs(key);
+			const indexed = await this.indexFile(abs);
+			if (indexed) this.files.set(indexed.key, indexed);
+			else this.files.delete(key);
+		}
+	}
+
+	/** 后台并发分批扫描工作区：每批让出事件循环，大目录按上限截断 */
 	private async scan(): Promise<void> {
 		const next = new Map<string, FileIndex>();
 		let count = 0;
+
 		const walk = async (dir: string, depth: number): Promise<void> => {
-			if (depth > MAX_DEPTH) return;
+			if (this.destroyed || depth > MAX_DEPTH || count >= MAX_FILES) return;
 			let entries: Dirent[];
 			try {
 				entries = await fs.readdir(dir, { withFileTypes: true });
 			} catch {
 				return;
 			}
-			for (const entry of entries) {
-				if (count >= MAX_FILES) return;
+
+			const subdirs: string[] = [];
+			const fileBatch: string[] = [];
+			const limit = Math.min(entries.length, MAX_DIR_ENTRIES);
+
+			for (let idx = 0; idx < limit; idx += 1) {
+				const entry = entries[idx];
 				if (entry.name.startsWith(".") && entry.name !== ".env") continue;
 				if (IGNORED_DIRS.has(entry.name)) continue;
-				const abs = path.join(dir, entry.name);
 				if (entry.isSymbolicLink()) continue;
+				const abs = path.join(dir, entry.name);
 				if (entry.isDirectory()) {
-					await walk(abs, depth + 1);
-					continue;
+					subdirs.push(abs);
+				} else if (entry.isFile() && INDEX_EXTENSIONS.has(this.extOf(entry.name))) {
+					fileBatch.push(abs);
 				}
-				if (!entry.isFile()) continue;
-				const ext = this.extOf(entry.name);
-				if (!INDEX_EXTENSIONS.has(ext)) continue;
-				const indexed = await this.indexFile(abs);
-				if (!indexed) continue;
-				next.set(indexed.key, indexed);
-				count += 1;
+			}
+
+			for (let i = 0; i < fileBatch.length && count < MAX_FILES; i += SCAN_BATCH_SIZE) {
+				if (this.destroyed) return;
+				const slice = fileBatch.slice(i, i + SCAN_BATCH_SIZE);
+				const results = await Promise.all(slice.map((abs) => this.indexFile(abs)));
+				for (const indexed of results) {
+					if (!indexed) continue;
+					next.set(indexed.key, indexed);
+					count += 1;
+					if (count >= MAX_FILES) break;
+				}
+				await yieldEventLoop();
+			}
+
+			for (const sub of subdirs) {
+				if (this.destroyed || count >= MAX_FILES) break;
+				await walk(sub, depth + 1);
 			}
 		};
 
@@ -573,6 +675,7 @@ export class LspService implements OnModuleDestroy {
 		}
 
 		await walk(this.root, 0);
+		if (this.destroyed) return;
 		for (const [key, file] of this.files) {
 			if (!next.has(key) && count < MAX_FILES * 2) next.set(key, file);
 		}
@@ -586,31 +689,16 @@ export class LspService implements OnModuleDestroy {
 		try {
 			const stat = await fs.stat(abs);
 			if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null;
+			const key = this.toKey(abs);
+			const cached = this.files.get(key);
+			if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+				return cached;
+			}
 			const text = await fs.readFile(abs, "utf8");
 			if (text.includes("\u0000")) return null;
-			const entry = buildFileIndex(this.toKey(abs), stat.mtimeMs, stat.size, text);
-			if (!entry) return null;
-			return entry;
+			return buildFileIndex(key, stat.mtimeMs, stat.size, text);
 		} catch {
 			return null;
-		}
-	}
-
-	/** 轻量校验：重新 stat 当前文件，变化则重建该条索引 */
-	private async validate(): Promise<void> {
-		if (Date.now() - this.lastValidateAt < VALIDATE_INTERVAL) return;
-		this.lastValidateAt = Date.now();
-		for (const [key, file] of this.files) {
-			const abs = this.toAbs(key);
-			try {
-				const stat = await fs.stat(abs);
-				if (stat.mtimeMs === file.mtimeMs && stat.size === file.size) continue;
-				const fresh = await this.indexFile(abs);
-				if (fresh) this.files.set(key, fresh);
-				else this.files.delete(key);
-			} catch {
-				this.files.delete(key);
-			}
 		}
 	}
 
@@ -618,9 +706,10 @@ export class LspService implements OnModuleDestroy {
 	private async readDisk(key: string): Promise<string> {
 		if (!key) return "";
 		try {
-			const stat = await fs.stat(this.toAbs(key));
+			const abs = this.toAbs(key);
+			const stat = await fs.stat(abs);
 			if (stat.size > MAX_FILE_BYTES) return "";
-			return await fs.readFile(this.toAbs(key), "utf8");
+			return await fs.readFile(abs, "utf8");
 		} catch {
 			return "";
 		}
@@ -649,6 +738,18 @@ export class LspService implements OnModuleDestroy {
 	}
 }
 
+function yieldEventLoop(): Promise<void> {
+	return new Promise((resolve) => setImmediate(resolve));
+}
+
+function sliceFocusWindow(content: string, caret: number): string {
+	if (content.length <= MAX_LIVE_WINDOW) return content;
+	const head = content.slice(0, 32_000);
+	const start = Math.max(32_000, caret - 60_000);
+	const end = Math.min(content.length, caret + 40_000);
+	return `${head}\n${content.slice(start, end)}`;
+}
+
 /** 建单文件索引：声明符号 + 词表 */
 function buildFileIndex(key: string, mtimeMs: number, size: number, text: string): FileIndex | null {
 	const lines = text.replace(/\r\n?/g, "\n").split("\n");
@@ -671,7 +772,6 @@ function extractSymbols(text: string, lines?: string[]): FileIndex["symbols"] {
 		const line = source[i] ?? "";
 		if (line.length > 300) continue;
 
-		// 1) 标准声明规则
 		for (const rule of SYMBOL_RULES) {
 			const match = rule.re.exec(line);
 			const name = match?.[1];
@@ -681,7 +781,6 @@ function extractSymbols(text: string, lines?: string[]): FileIndex["symbols"] {
 			}
 		}
 
-		// 2) import { a, b as c } from '...'
 		const namedImport = /^\s*import\s+(?:type\s+)?\{([^}]+)\}/.exec(line);
 		if (namedImport?.[1]) {
 			for (const part of namedImport[1].split(",")) {
@@ -693,7 +792,6 @@ function extractSymbols(text: string, lines?: string[]): FileIndex["symbols"] {
 		const defaultImport = /^\s*import\s+([A-Za-z_$][\w$]*)\s+from\b/.exec(line);
 		if (defaultImport?.[1]) add(defaultImport[1], "variable", i + 1, line);
 
-		// 3) 函数参数：function foo(a, b) / (a, b) =>
 		const paramMatch = /(?:function\s+[A-Za-z_$][\w$]*|\([^)]*\)\s*(?::[^{=]+)?(?:=>|\{))\s*/.exec(line);
 		if (paramMatch) {
 			const paren = /\(([^()]{1,160})\)/.exec(line);
@@ -729,13 +827,13 @@ function extractObjectMembers(content: string, receiver: string): Array<{ name: 
 	const objPattern = new RegExp(`(?:const|let|var)\\s+${escaped}(?:\\s*:[^=]+)?\\s*=\\s*\\{([\\s\\S]{0,1200})\\}`, "m");
 	const block = objPattern.exec(content)?.[1];
 	if (block) {
-		const propRe = /(?:^|[,;\n])\s*([A-Za-z_$][\w$]*)\s*(?::|\(|[,}\n])/g;
-		let match: RegExpExecArray | null;
-		while ((match = propRe.exec(block)) !== null) {
-			const name = match[1];
-			if (name && !seen.has(name)) {
+		const lines = block.split(/[,;\n]/);
+		for (const part of lines) {
+			const m = /^\s*([A-Za-z_$][\w$]*)\s*(?::|\(|$)/.exec(part);
+			const name = m?.[1];
+			if (name && !seen.has(name) && !isReserved(name)) {
 				seen.add(name);
-				result.push({ name, kind: "property" });
+				result.push({ name, kind: part.includes("(") ? "method" : "property" });
 			}
 		}
 	}
@@ -755,8 +853,7 @@ function extractWords(text: string): Set<string> {
 
 /** 是否语言保留字：词表里不收录，避免与关键字重复 */
 function isReserved(word: string): boolean {
-	const lower = word.toLowerCase();
-	return ["const", "let", "var", "function", "return", "true", "false", "null", "undefined", "import", "export", "class", "this"].includes(lower);
+	return RESERVED_WORDS.has(word.toLowerCase());
 }
 
 /** 匹配判定：前缀优先；长度 >= 2 时放开驼峰/子串命中以便快速检索 */

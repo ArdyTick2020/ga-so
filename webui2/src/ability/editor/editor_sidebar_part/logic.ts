@@ -1,20 +1,23 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description 工作区侧边栏逻辑：根目录状态与目录树数据组装
+ * @description 工作区侧边栏逻辑：根目录状态、缓存排序与按需懒加载树转换
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
 import { onRef } from '@/utils'
 import type { ExplorerFacade } from '@/ability/core/explorer'
 import type { TreeNode } from '@/components/tree'
-import { findWorkspaceNode as findInWorkspace } from '../request'
+import { findWorkspaceNode as findInWorkspace, loadWorkspaceChildren } from '../request'
 
 /// 侧边栏注册 key：与 workbench/sidebar 注册表同源
 export const WORKSPACE_SIDEBAR_KEY = 'editor.workspace'
 
 /// 面板内的视图 key
 export const WORKSPACE_VIEW_KEY = 'tree'
+
+/// 复用单一 Collator，避免大目录每次排序重复构造造成卡顿
+const ZH_COLLATOR = new Intl.Collator('zh-Hans-CN')
 
 /// 版本号只负责驱动订阅，根目录本体不装箱，避免整棵树被代理包裹
 const state = onRef({
@@ -92,6 +95,7 @@ function parentKeyOf(key: string, rootKeyValue: string): string {
 
 /**
  * 开始新建：选中目录建在其下，选中文件建在同级，未选中建在根上
+ * 若目标目录尚未懒加载，先补拉子项再插入待命名行
  * @param kind 新建类型
  */
 export function beginWorkspaceCreate(kind: 'folder' | 'file'): void {
@@ -101,6 +105,14 @@ export function beginWorkspaceCreate(kind: 'folder' | 'file'): void {
     const parentKey = selected
         ? selected.kind === 'folder' ? selected.key : parentKeyOf(selected.key, root.key)
         : root.key
+    const parentNode = findInWorkspace(parentKey)
+    if (parentNode && parentNode.loaded === false) {
+        void loadWorkspaceChildren(parentKey).finally(() => {
+            draft = { parentKey, kind }
+            draftState.version = Number(draftState.version) + 1
+        })
+        return
+    }
     draft = { parentKey, kind }
     draftState.version = Number(draftState.version) + 1
 }
@@ -145,18 +157,23 @@ export function findWorkspaceNode(key: string): ExplorerFacade.Node | null {
 function sortNodes(nodes: ExplorerFacade.Node[]): ExplorerFacade.Node[] {
     return [...nodes].sort((a, b) => {
         if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1
-        return a.name.localeCompare(b.name, 'zh-Hans-CN')
+        return ZH_COLLATOR.compare(a.name, b.name)
     })
 }
 
 /**
- * 资源管理器节点 → 目录树数据：目录在前，文件标记为叶子
+ * 资源管理器节点 → 目录树数据：默认仅展开根节点，子目录支持按需懒加载
  * @param node 当前节点
  * @param draftInfo 待命名行：命中父目录时插入首行
+ * @param activeRootKey 当前工作区根 key
  * @returns 通用树组件可直接消费的节点
  */
-export function toTreeData(node: ExplorerFacade.Node, draftInfo?: WorkspaceDraft | null): TreeNode {
-    const children = node.children ? sortNodes(node.children).map(child => toTreeData(child, draftInfo)) : []
+export function toTreeData(
+    node: ExplorerFacade.Node,
+    draftInfo?: WorkspaceDraft | null,
+    activeRootKey = node.key
+): TreeNode {
+    const children = node.children ? sortNodes(node.children).map(child => toTreeData(child, draftInfo, activeRootKey)) : []
     if (draftInfo && draftInfo.parentKey === node.key) {
         children.unshift({
             key: `${DRAFT_KEY}|${draftInfo.parentKey}|${draftInfo.kind}`,
@@ -165,12 +182,15 @@ export function toTreeData(node: ExplorerFacade.Node, draftInfo?: WorkspaceDraft
             draft: true
         })
     }
+    const isFolder = node.kind === 'folder'
     return {
         key: node.key,
         label: node.name,
-        isFile: node.kind === 'file',
-        // 侧栏打开时整棵树默认展开
-        isExpanded: node.kind === 'folder',
+        isFile: !isFolder,
+        loaded: isFolder ? node.loaded : true,
+        hasChildren: isFolder ? (node.hasChildren ?? (children.length > 0 || node.loaded === false)) : false,
+        // 默认只展开工作区根层，避免大工程初始全量展开造成卡顿
+        isExpanded: isFolder && node.key === activeRootKey,
         ...(children.length ? { children } : {})
     }
 }

@@ -79,7 +79,7 @@
 
 .side-popup .panel__header-title {
     min-width: 0;
-    font-size: var(--wb-font-size-sm);
+    font-size: var(--wb-font-size-base);
 }
 
 .side-popup .panel__content {
@@ -164,7 +164,7 @@
     border: none;
     background: none;
     font-family: inherit;
-    font-size: var(--wb-font-size-xs);
+    font-size: var(--wb-font-size-sm);
     color: var(--wb-text-color-secondary);
     cursor: pointer;
     white-space: nowrap;

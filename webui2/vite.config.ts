@@ -8,10 +8,11 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     proxy: {
-      // 工作区、文件与 AI 接口统一走 webserver（NestJS，开发端口 8787）
+      // 工作区、文件与 AI 接口（含 WebSocket 监听）统一走 webserver（NestJS，开发端口 8787）
       '/api': {
         target: 'http://127.0.0.1:8787',
         changeOrigin: true,
+        ws: true,
       },
     },
   },

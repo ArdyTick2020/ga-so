@@ -2,12 +2,13 @@ import { Module } from "@nestjs/common";
 import { LspModule } from "../../runtime-editor/lsp/lsp.module";
 import { WorkspaceController } from "./workspace.controller";
 import { WorkspaceService } from "./workspace.service";
+import { WorkspaceWatchService } from "./workspace-watch.service";
 
-/** 工作区模块：目录树 + 文件增删改查 */
+/** 工作区模块：目录树 + 懒加载 + 磁盘实时监听 WebSocket + 文件增删改查 */
 @Module({
 	imports: [LspModule],
 	controllers: [WorkspaceController],
-	providers: [WorkspaceService],
-	exports: [WorkspaceService],
+	providers: [WorkspaceWatchService, WorkspaceService],
+	exports: [WorkspaceService, WorkspaceWatchService],
 })
 export class WorkspaceModule {}

@@ -60,6 +60,18 @@
     transition: transform .15s;
 }
 
+.tree-toggle--empty {
+    pointer-events: none;
+}
+
+.tree-spin {
+    animation: tree-rotate 1s linear infinite;
+}
+
+@keyframes tree-rotate {
+    to { transform: rotate(360deg); }
+}
+
 .tree-dot {
     width: calc(3px * var(--wb-scale));
     height: calc(3px * var(--wb-scale));

@@ -1,7 +1,7 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description 树状结构逻辑：展开 / 选中状态、首个叶子定位与节点查找
+ * @description 树状结构逻辑：Set 化 O(1) 展开 / 选中状态、首个叶子定位与节点查找
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
@@ -13,12 +13,12 @@ import type { TreeNode, TreeProps } from './declare'
  * @param nodes 节点数据
  * @returns 初始展开的 key 集合
  */
-export function initExpandedKeys(nodes: TreeNode[]): string[] {
-    const keys: string[] = []
+export function initExpandedKeys(nodes: TreeNode[]): Set<string> {
+    const keys = new Set<string>()
     const collect = (list: TreeNode[]): void => {
         for (const node of list) {
-            if (node.isExpanded) keys.push(node.key)
-            if (node.children) collect(node.children)
+            if (node.isExpanded) keys.add(node.key)
+            if (node.children?.length) collect(node.children)
         }
     }
     collect(nodes)
@@ -87,7 +87,7 @@ function draftAncestors(nodes: TreeNode[], trail: string[] = []): string[] {
  * @returns 模板所需的展开、选中状态与交互方法
  */
 export function useTreeState(props: TreeProps) {
-    const [expandedKeys, setExpandedKeys] = useState<string[]>(() => initExpandedKeys(props.treeData))
+    const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => initExpandedKeys(props.treeData))
     const [selectedKey, setSelectedKey] = useState<string>(props.selectedKey ?? '')
 
     // 受控选中：外部变化时同步内部选中态
@@ -100,20 +100,30 @@ export function useTreeState(props: TreeProps) {
         const ancestors = draftAncestors(props.treeData)
         if (!ancestors.length) return
         setExpandedKeys(prev => {
-            const missing = ancestors.filter(key => !prev.includes(key))
-            return missing.length ? [...prev, ...missing] : prev
+            const missing = ancestors.filter(key => !prev.has(key))
+            if (!missing.length) return prev
+            const next = new Set(prev)
+            for (const key of missing) next.add(key)
+            return next
         })
     }, [props.treeData])
 
     /**
-     * 切换展开状态并上抛
-     * @param key 节点 key
+     * 切换展开状态并按需触发懒加载
+     * @param node 被点击的目录节点
      */
-    const toggleExpand = (key: string): void => {
-        setExpandedKeys(prev => (
-            prev.includes(key) ? prev.filter(item => item !== key) : [...prev, key]
-        ))
-        props.onToggle?.(key)
+    const toggleExpand = (node: TreeNode): void => {
+        const expanding = !expandedKeys.has(node.key)
+        setExpandedKeys(prev => {
+            const next = new Set(prev)
+            if (next.has(node.key)) next.delete(node.key)
+            else next.add(node.key)
+            return next
+        })
+        props.onToggle?.(node.key)
+        if (expanding && node.loaded === false) {
+            props.onExpand?.(node)
+        }
     }
 
     /**

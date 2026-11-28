@@ -372,8 +372,30 @@
 }
 
 /* 网格空状态占满整行 */
-.explorer__content--grid .explorer__empty {
+.explorer__content--grid .explorer__empty,
+.explorer__content--grid .explorer__more {
     grid-column: 1 / -1;
+}
+
+.explorer__more {
+    display: flex;
+    justify-content: center;
+    padding: var(--wb-space-sm) 0;
+}
+
+.explorer__more-btn {
+    padding: var(--wb-space-xs) var(--wb-space-md);
+    border: var(--wb-border-width) solid var(--wb-border-color);
+    border-radius: var(--wb-radius-md);
+    background: transparent;
+    color: var(--wb-text-color-secondary);
+    font-size: var(--wb-font-size-xs);
+    cursor: pointer;
+}
+
+.explorer__more-btn:hover {
+    border-color: var(--wb-color-focus);
+    color: var(--wb-color-focus);
 }
 
 /* ============ 状态栏 ============ */

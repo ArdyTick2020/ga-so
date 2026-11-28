@@ -1,7 +1,7 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description 编辑器草稿状态：内存草稿、请求读写与外观扩展
+ * @description 编辑器草稿状态：内存草稿、请求读写、外盘热同步、行范围高亮跳转与外观扩展
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
@@ -9,14 +9,15 @@ import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
 import { css } from '@codemirror/lang-css'
 import { html } from '@codemirror/lang-html'
-import { EditorState } from '@codemirror/state'
+import { EditorSelection, EditorState, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import type { Extension } from '@codemirror/state'
-import { EditorView } from '@codemirror/view'
+import { Decoration, EditorView } from '@codemirror/view'
+import type { DecorationSet } from '@codemirror/view'
 import { indentUnit } from '@codemirror/language'
 import { onRef } from '@/utils'
 import { ContentRegistry } from '@/workbench/content'
 import { readSettings } from '@/store'
-import { readFileContent, writeFileContent } from '../request'
+import { onWorkspaceChanged, readFileContent, writeFileContent } from '../request'
 import type { EditorDraft } from './declare'
 
 /// 未保存草稿：页签切走再切回来内容不丢
@@ -34,11 +35,90 @@ const saveTimers = new Map<string, number>()
 /// 取消暂存回滚原文时屏蔽一次 autoSave，避免触发 PUT 与删除新建文件竞态
 const suppressAutoSave = new Set<string>()
 
+/// 正在写盘的文档：避免自己触发的 WS 变更事件反过来刷新视图光标
+const selfSavingKeys = new Set<string>()
+
 /// 已挂载的编辑器视图：只有激活文档会挂载，应用 AI 改动时若视图在则直接替换
 const views = new Map<string, EditorView>()
 
 /// 当前激活文档的元信息：AI 面板据此带上文件上下文
 let activeDoc: { key: string; name: string; ext: string } | null = null
+
+/// 待执行的行范围跳转：视图尚未挂载时先缓存，挂载后立即滚动并高亮
+const pendingReveals = new Map<string, { startLine: number; endLine: number }>()
+const revealTimers = new Map<string, number>()
+
+/// 行范围跳转高亮效果与状态字段
+export const setLineRevealEffect = StateEffect.define<{ fromLine: number; toLine: number } | null>()
+
+const jumpLineMark = Decoration.line({ attributes: { class: 'cm-jump-highlight' } })
+
+export const lineRevealExtension: Extension = StateField.define<DecorationSet>({
+    create() {
+        return Decoration.none
+    },
+    update(value, tr) {
+        if (tr.docChanged) value = Decoration.none
+        else value = value.map(tr.changes)
+        for (const effect of tr.effects) {
+            if (!effect.is(setLineRevealEffect)) continue
+            if (!effect.value) return Decoration.none
+            const builder = new RangeSetBuilder<Decoration>()
+            const fromLine = Math.max(1, Math.min(tr.state.doc.lines, effect.value.fromLine))
+            const toLine = Math.max(fromLine, Math.min(tr.state.doc.lines, effect.value.toLine))
+            for (let ln = fromLine; ln <= toLine; ln += 1) {
+                const lineInfo = tr.state.doc.line(ln)
+                builder.add(lineInfo.from, lineInfo.from, jumpLineMark)
+            }
+            return builder.finish()
+        }
+        return value
+    },
+    provide: field => EditorView.decorations.from(field)
+})
+
+let diskSyncWired = false
+
+/**
+ * 初始化外部磁盘变更监听：未脏且无待确认暂存的已打开文件自动同步磁盘最新内容
+ */
+export function initEditorWatchSync(): void {
+    if (diskSyncWired) return
+    diskSyncWired = true
+    onWorkspaceChanged(event => {
+        for (const fileKey of event.files) {
+            if (selfSavingKeys.has(fileKey)) continue
+            if (stagedEdits.has(fileKey)) continue
+            const draft = drafts.get(fileKey)
+            if (!draft || draft.dirty) continue
+            void (async () => {
+                try {
+                    const fresh = await readFileContent(fileKey)
+                    if (stagedEdits.has(fileKey)) return
+                    const cur = drafts.get(fileKey)
+                    if (!cur || cur.dirty || cur.text === fresh.content) return
+                    cur.text = fresh.content
+                    const view = views.get(fileKey)
+                    if (view && view.state.doc.toString() !== fresh.content) {
+                        suppressAutoSave.add(fileKey)
+                        try {
+                            view.dispatch({
+                                changes: { from: 0, to: view.state.doc.length, insert: fresh.content }
+                            })
+                            cur.dirty = false
+                            ContentRegistry.update?.(fileKey, { dirty: false })
+                        } finally {
+                            clearSaveTimer(fileKey)
+                            suppressAutoSave.delete(fileKey)
+                        }
+                    }
+                } catch {
+                    // 文件被外盘删除或正在写入时跳过
+                }
+            })()
+        }
+    })
+}
 
 /**
  * 读取已保存文本：本地存储里没有返回 null
@@ -129,6 +209,7 @@ export async function saveDraft(docKey: string, text?: string): Promise<void> {
     if (value === undefined) return
 
     clearSaveTimer(docKey)
+    selfSavingKeys.add(docKey)
     try {
         await writeFileContent(docKey, value)
         clearSaved(docKey)
@@ -144,6 +225,8 @@ export async function saveDraft(docKey: string, text?: string): Promise<void> {
             draft.dirty = true
         }
         console.error('保存文件失败', cause)
+    } finally {
+        window.setTimeout(() => selfSavingKeys.delete(docKey), 400)
     }
 }
 
@@ -222,7 +305,7 @@ export function readActiveDocument(): { key: string; name: string; ext: string; 
 }
 
 /**
- * 登记编辑器视图：挂载时写入，供应用改动时直接全文替换
+ * 登记编辑器视图：挂载时写入，供应用改动与行跳转时操作
  * @param docKey 文档标识
  * @param view 编辑器视图
  */
@@ -237,6 +320,77 @@ export function registerEditorView(docKey: string, view: EditorView): void {
  */
 export function unregisterEditorView(docKey: string, view: EditorView): void {
     if (views.get(docKey) === view) views.delete(docKey)
+}
+
+/**
+ * 在已挂载的编辑器视图上执行行范围跳转与高亮闪烁
+ */
+function applyRevealOnView(docKey: string, view: EditorView, startLine: number, endLine: number): void {
+    const totalLines = view.state.doc.lines
+    const fromLine = Math.max(1, Math.min(totalLines, startLine))
+    const toLine = Math.max(fromLine, Math.min(totalLines, endLine))
+    const fromInfo = view.state.doc.line(fromLine)
+    const toInfo = view.state.doc.line(toLine)
+    const selection = fromLine === toLine
+        ? EditorSelection.single(fromInfo.from)
+        : EditorSelection.single(fromInfo.from, toInfo.to)
+
+    view.dispatch({
+        selection,
+        effects: [
+            EditorView.scrollIntoView(fromInfo.from, { y: 'center' }),
+            setLineRevealEffect.of({ fromLine, toLine })
+        ]
+    })
+    view.focus()
+
+    const prevTimer = revealTimers.get(docKey)
+    if (prevTimer !== undefined) window.clearTimeout(prevTimer)
+    const timer = window.setTimeout(() => {
+        revealTimers.delete(docKey)
+        const currentView = views.get(docKey)
+        if (currentView) currentView.dispatch({ effects: setLineRevealEffect.of(null) })
+    }, 2600)
+    revealTimers.set(docKey, timer)
+}
+
+/**
+ * 跳转到指定文档的目标行或行范围：视图已挂载则立即滚动高亮，否则写入挂起队列待挂载时执行
+ */
+export function revealEditorLines(docKey: string, startLine?: number, endLine?: number): void {
+    if (!startLine || startLine < 1) return
+    const targetEnd = endLine && endLine >= startLine ? endLine : startLine
+    const view = views.get(docKey)
+    if (view) {
+        pendingReveals.delete(docKey)
+        applyRevealOnView(docKey, view, startLine, targetEnd)
+        return
+    }
+    pendingReveals.set(docKey, { startLine, endLine: targetEnd })
+}
+
+/**
+ * 编辑器视图挂载后消费挂起的行范围跳转
+ */
+export function consumePendingReveal(docKey: string, view: EditorView): void {
+    const req = pendingReveals.get(docKey)
+    if (!req) return
+    pendingReveals.delete(docKey)
+    window.requestAnimationFrame(() => {
+        if (views.get(docKey) === view) {
+            applyRevealOnView(docKey, view, req.startLine, req.endLine)
+        }
+    })
+}
+
+/**
+ * 读取某个已打开文档的当前选区（用于替换局部代码）
+ */
+export function readEditorSelection(docKey: string): { from: number; to: number; empty: boolean } | null {
+    const view = views.get(docKey)
+    if (!view) return null
+    const sel = view.state.selection.main
+    return { from: sel.from, to: sel.to, empty: sel.empty }
 }
 
 /**

@@ -42,8 +42,10 @@ import type { CodeEditorProps } from './declare'
 import {
     appearanceExtension,
     applyStagedEdit,
+    consumePendingReveal,
     discardStagedEdit,
     languageFor,
+    lineRevealExtension,
     readDraft,
     readStagedEdit,
     readStagedEdits,
@@ -268,6 +270,8 @@ export function CodeEditor({ docKey, ext }: CodeEditorProps) {
                     autocompletion({
                         override: [createLspSource(docKey, ext)],
                         activateOnTyping: true,
+                        activateOnTypingDelay: 40,
+                        interactionDelay: 40,
                         maxRenderedOptions: 20
                     }),
                     rectangularSelection(),
@@ -279,6 +283,7 @@ export function CodeEditor({ docKey, ext }: CodeEditorProps) {
                     placeholder('开始输入…'),
                     themeComp.of(buildEditorTheme(isDark)),
                     inlineDiffExtension,
+                    lineRevealExtension,
                     appearance.of(appearanceExtension(settings.fontSize, settings.tabSize, settings.wordWrap)),
                     keymap.of([
                         ...closeBracketsKeymap,
@@ -316,6 +321,8 @@ export function CodeEditor({ docKey, ext }: CodeEditorProps) {
         // 初始若已有待确认改动，立即上色
         const initial = readStagedEdit(docKey)
         if (initial) view.dispatch({ effects: diffMarkEffect(initial.before, initial.after) })
+        // 消费跨文件跳转定位请求
+        consumePendingReveal(docKey, view)
 
         view.focus()
 

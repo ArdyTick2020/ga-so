@@ -18,9 +18,16 @@ async function main() {
 	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "mini-pi-smoke-"));
 	const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "mini-pi-data-"));
 
-	console.log("[1] 工具层单测（缓存 + 四工具）");
+	console.log("[1] 工具层单测（缓存 + 六工具）");
 	const cache = new ReadCache();
-	const [read, write, edit, bash] = createCodingTools(cwd, cache);
+	const tools = createCodingTools(cwd, cache);
+	const byName = new Map(tools.map((t) => [t.name, t]));
+	const read = byName.get("read")!;
+	const write = byName.get("write")!;
+	const edit = byName.get("edit")!;
+	const ls = byName.get("ls")!;
+	const grep = byName.get("grep")!;
+	const bash = byName.get("bash")!;
 	await write.execute("t1", { path: "a.txt", content: "line1\nline2\nline3\n" });
 	assert(fs.existsSync(path.join(cwd, "a.txt")), "write 创建文件");
 	await read.execute("t2", { path: "a.txt" });
@@ -31,6 +38,10 @@ async function main() {
 	const e: any = await edit.execute("t5", { path: "a.txt", oldText: "line2", newText: "LINE-TWO" });
 	assert(fs.readFileSync(path.join(cwd, "a.txt"), "utf8").includes("LINE-TWO"), "edit 精确替换");
 	assert(cache.size === 0, "edit 失效该文件缓存");
+	const l: any = await ls.execute("t5b", { path: "." });
+	assert(l.content[0].text.includes("a.txt"), "ls 列出目录文件");
+	const g: any = await grep.execute("t5c", { pattern: "LINE-TWO", path: "." });
+	assert(g.content[0].text.includes("a.txt:2:"), "grep 检索出精确文件与行号");
 	const b: any = await bash.execute("t6", { command: "echo hi-from-bash; ls" });
 	assert(b.content[0].text.includes("hi-from-bash") && !b.isError, "bash 执行命令");
 
@@ -103,11 +114,11 @@ async function main() {
 	console.log("[7] 多模式工具过滤");
 	const all = createCodingTools(cwd);
 	const planTools = filterToolsByMode(all, "plan");
-	assert(planTools.length === 1 && planTools[0].name === "read", "plan 模式只保留 read");
+	assert(planTools.length === 3 && planTools.some((t) => t.name === "ls") && planTools.some((t) => t.name === "grep"), "plan 模式保留 read / ls / grep");
 	const reviewTools = filterToolsByMode(all, "review");
-	assert(reviewTools.length === 1, "review 模式只读");
+	assert(reviewTools.length === 3, "review 模式只读三工具齐全");
 	const defaultTools = filterToolsByMode(all, "default");
-	assert(defaultTools.length === 4, "default 模式四工具齐全");
+	assert(defaultTools.length === 6, "default 模式六工具齐全");
 
 	console.log("\n✅ 冒烟测试通过");
 	console.log("产物目录:", cwd, "数据目录:", dataDir);

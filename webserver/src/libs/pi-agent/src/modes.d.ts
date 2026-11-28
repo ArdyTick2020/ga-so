@@ -4,7 +4,7 @@ export declare const MODES: Record<Mode, {
     readOnly: boolean;
     systemPrompt: string;
 }>;
-/** 按模式过滤可用工具：只读模式下只保留 read */
+/** 按模式过滤可用工具：只读模式下保留 read / ls / grep */
 export declare function filterToolsByMode<T extends {
     name: string;
 }>(tools: T[], mode: Mode): T[];

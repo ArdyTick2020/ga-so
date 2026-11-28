@@ -1,22 +1,31 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description 树状结构渲染：缩进引导线、展开箭头、重命名与待命名行
+ * @description 树状结构渲染：缩进引导线、展开箭头、懒加载指示器与大目录行虚拟化
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { Lucide } from '@/components/lucide'
 import { useTreeState } from './logic'
 import type { TreeNode, TreeProps } from './declare'
 import './style.css'
 
+/// 行虚拟化阈值：超过此行数才开启窗口裁剪，小树零开销
+const VIRTUAL_THRESHOLD = 150
+const VIRTUAL_OVERSCAN = 20
+
+interface FlatRow {
+    node: TreeNode
+    depth: number
+    guides: boolean[]
+    isLast: boolean
+    isExpanded: boolean
+}
+
 /**
  * 缩进单元：line 全高竖线 / half 半高竖线 / none 空白
- * @param mode 竖线模式
- * @param showGuides 是否显示引导线
- * @returns 缩进单元节点
  */
 function IndentCell({ mode, showGuides }: { mode: 'line' | 'half' | 'none'; showGuides: boolean }) {
     return (
@@ -29,18 +38,35 @@ function IndentCell({ mode, showGuides }: { mode: 'line' | 'half' | 'none'; show
 }
 
 /**
- * 节点自身列单元：目录显示展开箭头（展开态旋转 90°），文件显示圆点
- * @param isFolder 是否目录
- * @param isExpanded 是否已展开
- * @returns 展开单元节点
+ * 节点自身列单元：加载中显示旋转图标，目录显示展开箭头，文件显示圆点
  */
-function Toggle({ isFolder, isExpanded }: { isFolder: boolean; isExpanded: boolean }) {
+function Toggle({
+    isFolder,
+    isExpanded,
+    loading,
+    canExpand
+}: {
+    isFolder: boolean
+    isExpanded: boolean
+    loading: boolean
+    canExpand: boolean
+}) {
     if (!isFolder) {
         return (
             <span className="tree-toggle">
                 <span className="tree-dot" />
             </span>
         )
+    }
+    if (loading) {
+        return (
+            <span className="tree-toggle">
+                <Lucide icon="Loader2" size={12} className="tree-spin" />
+            </span>
+        )
+    }
+    if (!canExpand) {
+        return <span className="tree-toggle tree-toggle--empty" />
     }
     return (
         <span className="tree-toggle" style={isExpanded ? { transform: 'rotate(90deg)' } : undefined}>
@@ -136,45 +162,82 @@ function DraftRow({
 }
 
 /**
- * 树状结构：递归铺平渲染节点行，展开 / 选中状态由 useTreeState 托管
- * @param props 节点数据与行交互回调
- * @returns 树节点
+ * 计算单行高度：与 CSS --wb-control 对齐，用于虚拟滚动偏移换算
+ */
+function measureRowHeight(rootEl: HTMLElement | null): number {
+    if (!rootEl) return 30
+    const row = rootEl.querySelector<HTMLElement>('.tree-row')
+    if (row && row.offsetHeight > 0) return row.offsetHeight
+    const scaleRaw = getComputedStyle(document.documentElement).getPropertyValue('--wb-scale').trim()
+    const scale = Number(scaleRaw) || 1
+    return Math.max(24, Math.round(30 * scale))
+}
+
+/**
+ * 树状结构：扁平化可见节点并按需启用窗口虚拟化，保障千级/万级目录秒开不卡顿
  */
 export function TreeTemplete(props: TreeProps) {
-    const { treeData, showIndentGuides, maxDepth = Infinity } = props
+    const { treeData, showIndentGuides, maxDepth = Infinity, loadingKeys } = props
     const { expandedKeys, selectedKey, toggleExpand, selectNode } = useTreeState(props)
+    const rootRef = useRef<HTMLDivElement>(null)
+    const [scrollState, setScrollState] = useState({ top: 0, height: 600, rowHeight: 30 })
 
-    /**
-     * 递归铺平节点（数据递归，非 DOM 嵌套）：guides 记录各祖先层级是否有延续竖线
-     * @param nodes 当前层节点列表
-     * @param depth 当前深度（0 起）
-     * @param guides 祖先层级竖线延续标记
-     * @returns 节点行数组
-     */
-    const renderTree = (nodes: TreeNode[], depth: number, guides: boolean[]): ReactNode[] => {
-        const result: ReactNode[] = []
-        nodes.forEach((node, index) => {
-            const isLast = index === nodes.length - 1
-            result.push(renderNode(node, depth, guides, isLast))
-            const expanded = expandedKeys.includes(node.key)
-            if (depth + 1 < maxDepth && node.children?.length && expanded) {
-                result.push(...renderTree(node.children, depth + 1, [...guides, !isLast]))
+    /// 迭代式（或受控递归）铺平当前可见行：仅访问已展开子树
+    const flatRows = useMemo<FlatRow[]>(() => {
+        const result: FlatRow[] = []
+        const walk = (nodes: TreeNode[], depth: number, guides: boolean[]): void => {
+            for (let index = 0; index < nodes.length; index += 1) {
+                const node = nodes[index]
+                const isLast = index === nodes.length - 1
+                const expanded = expandedKeys.has(node.key)
+                result.push({ node, depth, guides, isLast, isExpanded: expanded })
+                if (depth + 1 < maxDepth && node.children?.length && expanded) {
+                    walk(node.children, depth + 1, [...guides, !isLast])
+                }
             }
-        })
+        }
+        walk(treeData, 0, [])
         return result
-    }
+    }, [treeData, expandedKeys, maxDepth])
 
-    /**
-     * 渲染单个节点行：缩进引导线 + 箭头 / 圆点 + 图标 + 标签
-     * @param node 节点数据
-     * @param depth 当前深度
-     * @param guides 祖先层级竖线延续标记
-     * @param isLast 是否父级末子（决定半高竖线）
-     * @returns 节点行
-     */
-    const renderNode = (node: TreeNode, depth: number, guides: boolean[], isLast: boolean): ReactNode => {
+    const useVirtual = flatRows.length > VIRTUAL_THRESHOLD
+
+    useEffect(() => {
+        if (!useVirtual) return
+        const rootEl = rootRef.current
+        if (!rootEl) return
+        const scroller = rootEl.closest<HTMLElement>('.panel__sheet') ?? rootEl.parentElement
+        if (!scroller) return
+
+        let raf = 0
+        const sync = () => {
+            raf = 0
+            const rowHeight = measureRowHeight(rootEl)
+            const top = Math.max(0, scroller.scrollTop - rootEl.offsetTop)
+            const height = scroller.clientHeight || 600
+            setScrollState(prev => (
+                prev.top === top && prev.height === height && prev.rowHeight === rowHeight
+                    ? prev
+                    : { top, height, rowHeight }
+            ))
+        }
+        const onScroll = () => {
+            if (!raf) raf = window.requestAnimationFrame(sync)
+        }
+        sync()
+        scroller.addEventListener('scroll', onScroll, { passive: true })
+        const observer = new ResizeObserver(onScroll)
+        observer.observe(scroller)
+        return () => {
+            if (raf) window.cancelAnimationFrame(raf)
+            scroller.removeEventListener('scroll', onScroll)
+            observer.disconnect()
+        }
+    }, [useVirtual, flatRows.length])
+
+    const renderRow = (row: FlatRow): ReactNode => {
+        const { node, depth, guides, isLast, isExpanded } = row
         const isFolder = !node.isFile
-        const isExpanded = expandedKeys.includes(node.key)
         const showGuides = showIndentGuides !== false
         const cells: ReactNode[] = []
 
@@ -213,6 +276,8 @@ export function TreeTemplete(props: TreeProps) {
         }
 
         const selected = selectedKey === node.key
+        const isLoading = Boolean(loadingKeys?.has(node.key))
+        const canExpand = isFolder && (node.hasChildren !== false || Boolean(node.children?.length) || node.loaded === false)
         const iconName = node.icon || (isFolder ? (isExpanded ? 'FolderOpen' : 'Folder') : 'File')
 
         return (
@@ -223,7 +288,7 @@ export function TreeTemplete(props: TreeProps) {
                     event.stopPropagation()
                     // 双击的第二次 click 不再切换展开态，避免两次切换相互抵消
                     if (event.detail > 1) return
-                    if (isFolder) toggleExpand(node.key)
+                    if (isFolder) toggleExpand(node)
                     selectNode(node.key)
                 }}
                 onDoubleClick={(event: ReactMouseEvent) => {
@@ -237,16 +302,33 @@ export function TreeTemplete(props: TreeProps) {
                 }}
             >
                 {cells}
-                <Toggle isFolder={isFolder} isExpanded={isExpanded} />
+                <Toggle isFolder={isFolder} isExpanded={isExpanded} loading={isLoading} canExpand={canExpand} />
                 <Lucide icon={iconName} size={14} />
                 <span className="tree-label">{node.label}</span>
             </div>
         )
     }
 
+    if (!useVirtual) {
+        return (
+            <div ref={rootRef} className={props.className ? `tree ${props.className}` : 'tree'}>
+                {flatRows.map(renderRow)}
+            </div>
+        )
+    }
+
+    const { top, height, rowHeight } = scrollState
+    const startIndex = Math.max(0, Math.floor(top / rowHeight) - VIRTUAL_OVERSCAN)
+    const visibleCount = Math.ceil(height / rowHeight) + VIRTUAL_OVERSCAN * 2
+    const endIndex = Math.min(flatRows.length, startIndex + visibleCount)
+    const topPad = startIndex * rowHeight
+    const bottomPad = Math.max(0, (flatRows.length - endIndex) * rowHeight)
+
     return (
-        <div className={props.className ? `tree ${props.className}` : 'tree'}>
-            {renderTree(treeData, 0, [])}
+        <div ref={rootRef} className={props.className ? `tree ${props.className}` : 'tree'}>
+            {topPad > 0 ? <div style={{ height: topPad, flexShrink: 0 }} /> : null}
+            {flatRows.slice(startIndex, endIndex).map(renderRow)}
+            {bottomPad > 0 ? <div style={{ height: bottomPad, flexShrink: 0 }} /> : null}
         </div>
     )
 }

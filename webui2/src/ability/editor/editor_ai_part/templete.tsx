@@ -1,25 +1,30 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description AI 侧栏模板：模式切换、胶囊引用、图片上传/粘贴/拖拽、代码块应用、改动卡片与上下文搜索
+ * @description AI 侧栏模板：富文本文件跳转、彩色 Diff/高亮代码块、智能应用、消息删除/重生成与历史恢复
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { message, Select, Tooltip } from 'antd'
+import { AutoComplete, message, Modal, Select, Tooltip } from 'antd'
 import { useAutoRef } from '@/workbench/useAutoRef'
 import { Lucide } from '@/components/lucide'
+import { RichMessageBody } from './code-render'
+import type { FileLocationRef, ParsedCodeBlock } from './code-render'
 import {
     applyAllChanges,
     applyChange,
-    applyCodeSnippetToEditor,
+    applyCodeBlockToTarget,
     attachImages,
     connectAgent,
+    deleteAiMessage,
     discardAllChanges,
     discardChange,
     dismissError,
     ensureState,
     focusMessage,
+    listTargetFileCandidates,
+    openAiFileLocation,
     openCardDiff,
     readAiChat,
     regenerateEdited,
@@ -52,6 +57,8 @@ const LEVELS: Array<{ value: string; label: string }> = [
 /// 工具对应的图标
 const TOOL_ICONS: Record<string, string> = {
     read: 'FileText',
+    ls: 'FolderTree',
+    grep: 'Search',
     write: 'FilePlus',
     edit: 'Pencil',
     bash: 'Terminal'
@@ -60,6 +67,8 @@ const TOOL_ICONS: Record<string, string> = {
 /// 工具的中文动作名
 const TOOL_LABELS: Record<string, string> = {
     read: '读取',
+    ls: '列目录',
+    grep: '搜索',
     write: '写入',
     edit: '编辑',
     bash: '执行命令'
@@ -92,75 +101,6 @@ function formatTime(ts: number): string {
 function formatDuration(durationMs?: number): string {
     if (!durationMs) return ''
     return durationMs >= 1000 ? `${(durationMs / 1000).toFixed(1)}s` : `${durationMs}ms`
-}
-
-/**
- * 渲染消息正文：识别代码围栏并提供复制与「应用到编辑器」（触发顶部确认应用 / 取消应用）
- * @param props 正文
- * @returns 分段节点
- */
-function MessageBody({ content }: { content: string }) {
-    const blocks = useMemo(() => {
-        const parts: Array<{ code: boolean; lang: string; text: string }> = []
-        const pattern = /```([a-zA-Z0-9+#.-]*)\n([\s\S]*?)(?:```|$)/g
-        let last = 0
-        let match: RegExpExecArray | null = pattern.exec(content)
-        while (match) {
-            if (match.index > last) parts.push({ code: false, lang: '', text: content.slice(last, match.index) })
-            parts.push({ code: true, lang: match[1] || '', text: match[2].replace(/\n$/, '') })
-            last = match.index + match[0].length
-            match = pattern.exec(content)
-        }
-        if (last < content.length) parts.push({ code: false, lang: '', text: content.slice(last) })
-        return parts
-    }, [content])
-
-    const handleCopy = (text: string): void => {
-        void navigator.clipboard.writeText(text)
-            .then(() => message.success('已复制代码'))
-            .catch(() => message.warning('浏览器拦截了剪贴板访问'))
-    }
-
-    const handleApplyCode = (text: string): void => {
-        if (applyCodeSnippetToEditor(text)) {
-            message.info('已写入编辑器预览，请在编辑器顶部点击「确认应用」或「取消应用」')
-        } else {
-            message.warning('请先在编辑器中打开一个目标文件')
-        }
-    }
-
-    return (
-        <div className="ai-msg__content">
-            {blocks.map((block, index) => block.code ? (
-                <div key={index} className="ai-msg__code-wrap">
-                    <div className="ai-msg__code-head">
-                        <span className="ai-msg__code-lang">{block.lang || 'code'}</span>
-                        <span className="ai-msg__code-acts">
-                            <button
-                                type="button"
-                                className="ai-msg__code-btn"
-                                title="复制代码"
-                                onClick={() => handleCopy(block.text)}
-                            >
-                                <Lucide icon="Copy" size="0.85em" /> 复制
-                            </button>
-                            <button
-                                type="button"
-                                className="ai-msg__code-btn ai-msg__code-btn--primary"
-                                title="应用到当前打开的编辑器并触发顶部二次确认"
-                                onClick={() => handleApplyCode(block.text)}
-                            >
-                                <Lucide icon="Check" size="0.85em" /> 应用
-                            </button>
-                        </span>
-                    </div>
-                    <pre className="ai-msg__code"><code>{block.text}</code></pre>
-                </div>
-            ) : (
-                <span key={index} className="ai-msg__text">{block.text}</span>
-            ))}
-        </div>
-    )
 }
 
 /**
@@ -335,7 +275,7 @@ function SearchPanel() {
 }
 
 /**
- * AI 对话面板：自包含渲染，不依赖外部 mock 组件
+ * AI 对话面板：自包含渲染，支持实时流式、历史恢复、单条删除、重新生成、点击跳行、彩色高亮/Diff 与智能应用
  * @returns 面板节点
  */
 export function AiChatPanel() {
@@ -346,8 +286,14 @@ export function AiChatPanel() {
     const textareaRef = useRef<HTMLTextAreaElement>(null)
     const fileRef = useRef<HTMLInputElement>(null)
     const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
+    const [targetPicker, setTargetPicker] = useState<{ block: ParsedCodeBlock; path: string } | null>(null)
 
-    /// 首次挂载：拉状态并连 SSE
+    const fileOptions = useMemo(
+        () => (targetPicker ? listTargetFileCandidates().map(value => ({ value })) : []),
+        [targetPicker]
+    )
+
+    /// 首次挂载：同步状态并自动恢复上次对话历史 + 连 SSE
     useEffect(() => {
         void ensureState()
         connectAgent()
@@ -391,13 +337,41 @@ export function AiChatPanel() {
 
     /**
      * 编辑用户消息并重新发送
-     * @param message 目标用户消息
+     * @param target 目标用户消息
      */
     const resendEdited = async (target: AiMessage): Promise<void> => {
         if (!editing || editing.id !== target.id) return
         const text = editing.text
         setEditing(null)
         await regenerateEdited(target.id, text)
+    }
+
+    /**
+     * 点击对话中的文件或行号范围引用：打开文件并定位高亮
+     */
+    const handleOpenLocation = async (ref: FileLocationRef): Promise<void> => {
+        const ok = await openAiFileLocation(ref.path, ref.startLine, ref.endLine)
+        if (!ok) {
+            message.warning(`工作区中未找到文件：${ref.path}`)
+        }
+    }
+
+    /**
+     * 点击代码块「应用」：直接打开并暂存到目标文件；未指定路径且编辑器未打开任何文件时弹出路径选择
+     */
+    const handleApplyBlock = async (block: ParsedCodeBlock, explicitPath?: string): Promise<void> => {
+        const res = await applyCodeBlockToTarget(block, explicitPath)
+        if (res.ok) {
+            message.info('已写入编辑器预览，请在编辑器顶部点击「确认应用」或「取消应用」')
+            return
+        }
+        if (res.needsPicker) {
+            setTargetPicker({ block, path: '' })
+            return
+        }
+        if (res.error) {
+            message.error(res.error)
+        }
     }
 
     /**
@@ -473,11 +447,13 @@ export function AiChatPanel() {
             ) : null}
 
             <div className="ai-list" ref={listRef}>
-                {view.messages.map(msg => {
+                {view.messages.map((msg, msgIndex) => {
                     const focused = view.focusId === msg.id
                     const flashCls = focused && view.focusNonce
                         ? (view.focusNonce % 2 === 0 ? 'ai-msg--flash-a' : 'ai-msg--flash-b')
                         : ''
+                    const hasPriorUser = msg.role === 'assistant'
+                        && view.messages.slice(0, msgIndex).some(prev => prev.role === 'user')
                     return (
                         <div
                             key={msg.id}
@@ -494,20 +470,34 @@ export function AiChatPanel() {
                                     {msg.refs?.length ? (
                                         <div className="ai-bubble__refs">
                                             {msg.refs.map(ref => (
-                                                <span key={ref.path} className="ai-bubble__ref" title={ref.path}>
+                                                <button
+                                                    key={ref.path}
+                                                    type="button"
+                                                    className="ai-bubble__ref"
+                                                    title={ref.path}
+                                                    onClick={() => {
+                                                        if (ref.kind === 'file') void openAiFileLocation(ref.path)
+                                                    }}
+                                                >
                                                     <Lucide icon={ref.kind === 'folder' ? 'Folder' : 'FileText'} size="0.8em" />
-                                                    {ref.name}
-                                                </span>
+                                                    <span>{ref.name}</span>
+                                                </button>
                                             ))}
                                         </div>
                                     ) : null}
                                     {msg.selections?.length ? (
                                         <div className="ai-bubble__refs">
                                             {msg.selections.map(item => (
-                                                <span key={item.id} className="ai-bubble__ref ai-bubble__ref--code" title={`${item.path}:${item.from}-${item.to}`}>
+                                                <button
+                                                    key={item.id}
+                                                    type="button"
+                                                    className="ai-bubble__ref ai-bubble__ref--code"
+                                                    title={`${item.path}:${item.from}-${item.to}`}
+                                                    onClick={() => void openAiFileLocation(item.path, item.from, item.to)}
+                                                >
                                                     <Lucide icon="Code2" size="0.8em" />
-                                                    {item.name}:{item.from}-{item.to}
-                                                </span>
+                                                    <span>{item.name}:{item.from}-{item.to}</span>
+                                                </button>
                                             ))}
                                         </div>
                                     ) : null}
@@ -543,7 +533,15 @@ export function AiChatPanel() {
                                                     title="编辑后重新发送"
                                                     onClick={() => setEditing({ id: msg.id, text: msg.content })}
                                                 >
-                                                    <Lucide icon="Pencil" size="0.8em" />
+                                                    <Lucide icon="Pencil" size="0.85em" /> 编辑
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="ai-msg__op ai-msg__op--danger"
+                                                    title="删除本轮消息"
+                                                    onClick={() => void deleteAiMessage(msg.id)}
+                                                >
+                                                    <Lucide icon="Trash2" size="0.85em" /> 删除
                                                 </button>
                                             </span>
                                         )}
@@ -575,7 +573,13 @@ export function AiChatPanel() {
 
                                     <ToolTrace tools={msg.tools ?? []} />
 
-                                    {msg.content ? <MessageBody content={msg.content} /> : null}
+                                    {msg.content ? (
+                                        <RichMessageBody
+                                            content={msg.content}
+                                            onOpenLocation={ref => void handleOpenLocation(ref)}
+                                            onApplyBlock={block => void handleApplyBlock(block)}
+                                        />
+                                    ) : null}
                                     {msg.streaming && !msg.content ? (
                                         <div className="ai-typing">
                                             <span /><span /><span />
@@ -595,10 +599,27 @@ export function AiChatPanel() {
                                         </div>
                                     ) : null}
 
-                                    {msg.failed ? (
-                                        <button type="button" className="ai-msg__op" onClick={() => void regenerateMessage(msg.id)}>
-                                            <Lucide icon="RotateCcw" size="0.85em" /> 重试
-                                        </button>
+                                    {!msg.streaming && !msg.isWelcome && !view.sending ? (
+                                        <div className="ai-reply__foot">
+                                            {hasPriorUser ? (
+                                                <button
+                                                    type="button"
+                                                    className="ai-msg__op"
+                                                    title="重新生成此条回复"
+                                                    onClick={() => void regenerateMessage(msg.id)}
+                                                >
+                                                    <Lucide icon="RotateCcw" size="0.85em" /> 重新生成
+                                                </button>
+                                            ) : null}
+                                            <button
+                                                type="button"
+                                                className="ai-msg__op ai-msg__op--danger"
+                                                title="删除此条回复"
+                                                onClick={() => void deleteAiMessage(msg.id)}
+                                            >
+                                                <Lucide icon="Trash2" size="0.85em" /> 删除
+                                            </button>
+                                        </div>
                                     ) : null}
                                 </div>
                             )}
@@ -696,6 +717,42 @@ export function AiChatPanel() {
                     )}
                 </div>
             </div>
+
+            <Modal
+                open={Boolean(targetPicker)}
+                title="选择要应用代码的目标文件"
+                okText="打开并预览应用"
+                cancelText="取消"
+                destroyOnHidden
+                onCancel={() => setTargetPicker(null)}
+                onOk={() => {
+                    if (!targetPicker) return
+                    const targetPath = targetPicker.path.trim()
+                    if (!targetPath) {
+                        message.warning('请输入或选择目标文件路径')
+                        return
+                    }
+                    const current = targetPicker
+                    setTargetPicker(null)
+                    void handleApplyBlock(current.block, targetPath)
+                }}
+            >
+                <div className="ai-target-picker">
+                    <p className="ai-target-picker__tip">
+                        该代码块未指明文件名且当前未打开编辑器，请选择工作区文件或输入新文件路径：
+                    </p>
+                    <AutoComplete
+                        className="ai-target-picker__input"
+                        value={targetPicker?.path ?? ''}
+                        options={fileOptions}
+                        placeholder="例如 src/index.ts"
+                        filterOption={(input, option) =>
+                            String(option?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                        }
+                        onChange={val => setTargetPicker(prev => (prev ? { ...prev, path: val } : null))}
+                    />
+                </div>
+            </Modal>
         </div>
     )
 }

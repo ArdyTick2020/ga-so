@@ -25,6 +25,9 @@ export namespace ExplorerFacade {
         kind: NodeKind
         children?: Node[]
         ext?: string
+        loaded?: boolean
+        hasChildren?: boolean
+        hasSubdirs?: boolean
     }
 }
 
@@ -74,6 +77,7 @@ export interface ExplorerProps {
     onOpen?: (node: ExplorerFacade.Node) => void
     onNavigate?: (node: ExplorerFacade.Node) => void
     onContextMenu?: (event: ExplorerContextEvent) => void
+    onLoadChildren?: (key: string) => Promise<unknown> | void
 }
 
 /**
@@ -81,11 +85,13 @@ export interface ExplorerProps {
  * - {@link roots} 根节点，由调用方注入当前工作区
  * - {@link onConfirm} 点击「确定」时回调，带上当前选中的节点与显示范围
  * - {@link onContextMenu} 弹窗内文件树/条目右键菜单回调
+ * - {@link onLoadChildren} 目录按需懒加载回调
  */
 export interface ExplorerDialogProps {
     roots?: ExplorerFacade.Node[]
     onConfirm?: (node: ExplorerFacade.Node, scope: ExplorerScope) => void
     onContextMenu?: (event: ExplorerContextEvent) => void
+    onLoadChildren?: (key: string) => Promise<unknown> | void
 }
 
 /**
@@ -124,6 +130,10 @@ export interface ExplorerProxyData {
     crumbs: ExplorerFacade.Node[]
     navRows: ExplorerNavRow[]
     items: ExplorerItem[]
+    totalCount: number
+    hasMore: boolean
+    loading: boolean
+    loadMore: () => void
     query: string
     hint: string
     emptyText: string

@@ -58,19 +58,20 @@ export interface AgentApiServer {
 	close(): Promise<void>;
 }
 
-/** 把 AgentMessage[] 压成前端需要的轻量结构；user 消息带全局序号 seq（撤回定位用） */
+/** 把 AgentMessage[] 压成前端需要的轻量结构；user 消息带全局序号 seq（撤回/删除定位用） */
 function serializeMessages(messages: any[]): unknown[] {
 	let userSeq = -1;
 	return messages
 		.filter((m) => m.role !== "system")
 		.map((m) => {
+			const timestamp = typeof m.timestamp === "number" ? m.timestamp : Date.now();
 			if (m.role === "user") {
 				userSeq += 1;
 				const text =
 					typeof m.content === "string"
 						? m.content
 						: (m.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join(" ");
-				return { role: "user", text, seq: userSeq };
+				return { role: "user", text, seq: userSeq, timestamp };
 			}
 			if (m.role === "assistant") {
 				const parts = (m.content ?? [])
@@ -81,11 +82,11 @@ function serializeMessages(messages: any[]): unknown[] {
 						return null;
 					})
 					.filter(Boolean);
-				return { role: "assistant", parts, errorMessage: m.errorMessage ?? null };
+				return { role: "assistant", parts, errorMessage: m.errorMessage ?? null, timestamp };
 			}
 			if (m.role === "toolResult") {
 				const text = (m.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n");
-				return { role: "toolResult", toolName: m.toolName ?? (m as any).toolCallId ?? "tool", text, isError: !!m.isError };
+				return { role: "toolResult", toolName: m.toolName ?? (m as any).toolCallId ?? "tool", text, isError: !!m.isError, timestamp };
 			}
 			return null;
 		})
@@ -180,11 +181,12 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 
 	let busy = false;
 
-	// 工具集快照：chat 模式只保留 read，切回 agent 时恢复全量
+	// 工具集快照：chat 模式保留只读工具（read / ls / grep），切回 agent 时恢复全量
 	const fullTools = agent.state.tools.slice();
-	const chatTools = fullTools.filter((tool: any) => tool.name === "read");
+	const READ_ONLY_NAMES = new Set(["read", "ls", "grep"]);
+	const chatTools = fullTools.filter((tool: any) => READ_ONLY_NAMES.has(tool.name));
 	const fullSystemPrompt = agent.state.systemPrompt;
-	const chatSystemPrompt = `${fullSystemPrompt}\n\n# 当前模式：聊天（只读）\n- 你的任务是回答问题、解释代码、给出修改建议。\n- 禁止调用任何写入类工具（write / edit / bash），不要修改用户文件。\n- 需要确认代码细节时可用 read 工具读取文件。\n- 需要改动时，用代码块给出建议，并提示用户切到 Agent 模式执行。`;
+	const chatSystemPrompt = `${fullSystemPrompt}\n\n# 当前模式：聊天（只读）\n- 你的任务是回答问题、解释代码、给出修改建议。\n- 禁止调用任何写入类工具（write / edit / bash），不要修改用户文件。\n- 需要确认代码结构或检索位置时可用 ls / grep / read 工具。\n- 需要改动时，用带目标文件路径的代码块（如 \`\`\`ts:src/app.ts 或 \`\`\`diff:src/app.ts）给出建议，并提示用户可直接点击「应用」或切到 Agent 模式执行。\n- 引用文件位置时请使用相对路径加行号（如 \`src/app.ts:10-25\`），方便用户点击跳转。`;
 	let agentMode: "agent" | "chat" = runtime.mode === "plan" ? "chat" : "agent";
 
 	/** 应用工作模式：chat 只读，agent 全量；systemPrompt 落在首条 system 消息上 */
@@ -515,11 +517,12 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 			}
 			const body = await readJson(req);
 			const seq = Number(body.seq);
-			const text = typeof body.text === "string" ? body.text.trim() : "";
+			const rawText = typeof body.text === "string" ? body.text.trim() : "";
 			if (!Number.isInteger(seq) || seq < 0) {
 				sendJson(res, 400, { error: "seq 不合法" });
 				return true;
 			}
+			if (body.mode === "chat" || body.mode === "agent") applyMode(body.mode);
 			let count = -1;
 			let cutAt = -1;
 			for (let i = 0; i < agent.state.messages.length; i++) {
@@ -541,21 +544,111 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 			// 回滚后清前缀指纹：下一轮按新会话重建缓存前缀记账
 			runtime.tracker?.reset();
 			broadcast("rewind", { messages: serializeMessages(agent.state.messages) });
-			if (!text) {
+			if (!rawText) {
 				sendJson(res, 200, { ok: true, reprompted: false });
 				return true;
 			}
+
+			const imagePaths: string[] = Array.isArray(body.imagePaths)
+				? body.imagePaths.filter((item: unknown) => typeof item === "string" && item.trim()).slice(0, 6)
+				: [];
+			const images = Array.isArray(body.images)
+				? body.images
+					.filter((item: any) => item && typeof item.data === "string" && typeof item.mimeType === "string")
+					.slice(0, 6)
+				: [];
+			const vision = supportsVision();
+			let text = rawText;
+			if (imagePaths.length) {
+				text += `\n\n[用户上传的图片]\n${imagePaths.map((item) => `- ${item}`).join("\n")}`;
+			}
+			if (images.length && !vision) {
+				text += `\n（当前模型不支持图像输入，无法直接解析图片内容；如需查看请让用户描述或切换支持视觉的模型）`;
+			}
+
 			busy = true;
 			broadcast("turn_start", { text });
 			sendJson(res, 202, { ok: true, reprompted: true });
 			try {
-				await agent.prompt(text);
+				if (images.length && vision) await agent.prompt(text, images);
+				else await agent.prompt(text);
 			} catch (err: any) {
 				broadcast("agent_error", { message: err?.message ?? String(err) });
 			} finally {
 				busy = false;
 				broadcast("agent_end", { stats: stats.summary() });
 			}
+			return true;
+		}
+
+		if (url === "/api/delete" && req.method === "POST") {
+			if (busy) {
+				sendJson(res, 409, { error: "agent 正忙，无法删除消息" });
+				return true;
+			}
+			const body = await readJson(req);
+			const seq = Number(body.seq);
+			const target = body.target === "assistant" ? "assistant" : "turn";
+			if (!Number.isInteger(seq) || seq < 0) {
+				sendJson(res, 400, { error: "seq 不合法" });
+				return true;
+			}
+			const msgs = agent.state.messages as any[];
+			let count = -1;
+			let startIdx = -1;
+			for (let i = 0; i < msgs.length; i++) {
+				if (msgs[i]?.role === "user") {
+					count++;
+					if (count === seq) {
+						startIdx = i;
+						break;
+					}
+				}
+			}
+			if (startIdx < 0) {
+				sendJson(res, 404, { error: `消息 seq=${seq} 不存在` });
+				return true;
+			}
+			let endIdx = msgs.length;
+			for (let i = startIdx + 1; i < msgs.length; i++) {
+				if (msgs[i]?.role === "user") {
+					endIdx = i;
+					break;
+				}
+			}
+			store.backup(agent.state.messages, "delete");
+			if (target === "assistant") {
+				// 只删该轮用户的回复部分（assistant + toolResult），保留用户消息
+				if (endIdx > startIdx + 1) {
+					msgs.splice(startIdx + 1, endIdx - (startIdx + 1));
+				}
+			} else {
+				// 删除整轮对话（user + 对应的 assistant / toolResult）
+				msgs.splice(startIdx, endIdx - startIdx);
+			}
+			store.save(agent.state.messages);
+			runtime.tracker?.reset();
+			const serialized = serializeMessages(agent.state.messages);
+			broadcast("history_changed", { messages: serialized });
+			sendJson(res, 200, { ok: true, messages: serialized });
+			return true;
+		}
+
+		if (url === "/api/clear" && req.method === "POST") {
+			if (busy) {
+				sendJson(res, 409, { error: "agent 正忙，无法清空对话" });
+				return true;
+			}
+			const msgs = agent.state.messages as any[];
+			if (msgs.some((m) => m?.role !== "system")) {
+				store.backup(agent.state.messages, "clear");
+			}
+			const sys = msgs.filter((m) => m?.role === "system");
+			msgs.splice(0, msgs.length, ...sys);
+			store.save(agent.state.messages);
+			runtime.tracker?.reset();
+			broadcast("history_changed", { messages: [] });
+			sendJson(res, 200, { ok: true, messages: [] });
 			return true;
 		}
 

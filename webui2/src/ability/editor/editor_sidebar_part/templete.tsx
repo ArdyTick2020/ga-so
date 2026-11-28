@@ -1,11 +1,11 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description 工作区侧边栏模板：目录树 + 快捷键 + 节点/空白处右键增删改查 + 添加到对话
+ * @description 工作区侧边栏模板：目录树 + 按需懒加载 + 快捷键 + 节点/空白处右键增删改查 + 添加到对话
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { message, Modal } from 'antd'
 import { useAutoRef } from '@/workbench/useAutoRef'
@@ -15,7 +15,7 @@ import { showContextMenu } from '@/components/context-menu'
 import type { ContextMenuItem } from '@/components/context-menu'
 import { emitReferenceToChat } from '../shared/bus'
 import { closeEditorFilesByPrefix, openEditorFile } from '../editor_core_part'
-import { createEntry, deleteEntry, refreshWorkspace, renameEntry } from '../request'
+import { createEntry, deleteEntry, loadWorkspaceChildren, refreshWorkspace, renameEntry } from '../request'
 import {
     beginWorkspaceCreate,
     cancelWorkspaceCreate,
@@ -73,20 +73,51 @@ function displayPath(key: string): string {
 }
 
 /**
- * 工作区目录树：根目录变化时整棵树重建，右键与快捷键支持新建 / 重命名 / 删除 / 带进对话
+ * 工作区目录树：根目录变化时重建，支持展开懒加载、虚拟滚动、实时增量同步与右键快捷键
  * @returns 目录树节点
  */
 export function WorkspaceTree() {
-    /// 渲染期读取根目录与待命名行：确认新目录 / 新建操作后自动重建
+    /// 渲染期读取根目录与待命名行：确认新目录 / 新建 / WS 推送后自动更新
     const root = useAutoRef(() => readWorkspaceRoot())
     const draft = useAutoRef(() => readWorkspaceDraft())
-    /// 当前选中与正在重命名的节点
+    /// 当前选中、正在重命名与正在按需加载的目录集合
     const [selectedKey, setSelectedKey] = useState('')
     const [editingKey, setEditingKey] = useState('')
+    const [loadingKeys, setLoadingKeys] = useState<Set<string>>(() => new Set())
+
+    const treeData = useMemo(
+        () => (root ? [toTreeData(root, draft, root.key)] : []),
+        [root, draft]
+    )
+
     if (!root) return null
 
     /**
-     * 重命名：成功后关闭受影响页签（含目录下的文件）并刷新目录树
+     * 展开未加载目录时按需拉取子项，期间显示加载旋转态
+     */
+    const handleExpand = (node: TreeNode): void => {
+        if (node.isFile || node.loaded !== false) return
+        setLoadingKeys(prev => {
+            const next = new Set(prev)
+            next.add(node.key)
+            return next
+        })
+        void loadWorkspaceChildren(node.key)
+            .catch(cause => {
+                message.error(cause instanceof Error ? cause.message : '展开目录失败')
+            })
+            .finally(() => {
+                setLoadingKeys(prev => {
+                    if (!prev.has(node.key)) return prev
+                    const next = new Set(prev)
+                    next.delete(node.key)
+                    return next
+                })
+            })
+    }
+
+    /**
+     * 重命名：成功后关闭受影响页签（含目录下的文件）并局部刷新目录树
      * @param key 节点 key
      * @param name 新名称
      */
@@ -97,7 +128,6 @@ export function WorkspaceTree() {
         try {
             await renameEntry({ path: key, name: value })
             closeEditorFilesByPrefix(key)
-            await refreshWorkspace()
         } catch (cause) {
             message.error(cause instanceof Error ? cause.message : '重命名失败')
         }
@@ -118,7 +148,6 @@ export function WorkspaceTree() {
                 try {
                     await deleteEntry(target.key)
                     closeEditorFilesByPrefix(target.key)
-                    await refreshWorkspace()
                 } catch (cause) {
                     message.error(cause instanceof Error ? cause.message : '删除失败')
                 }
@@ -278,9 +307,10 @@ export function WorkspaceTree() {
         >
             <Tree
                 key={root.key}
-                treeData={[toTreeData(root, draft)]}
+                treeData={treeData}
                 selectedKey={selectedKey}
                 editingKey={editingKey}
+                loadingKeys={loadingKeys}
                 draftValidate={name => !name.trim() || !isWorkspaceNameTaken(name)}
                 onCreateCommit={name => void handleCreate(name)}
                 onCreateCancel={() => cancelWorkspaceCreate()}
@@ -290,6 +320,7 @@ export function WorkspaceTree() {
                     setSelectedKey(key)
                     writeWorkspaceSelection(key)
                 }}
+                onExpand={handleExpand}
                 onDoubleClick={handleDoubleClick}
                 onContextMenu={openMenu}
             />

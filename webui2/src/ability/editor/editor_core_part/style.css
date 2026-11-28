@@ -27,7 +27,7 @@
     justify-content: space-between;
     gap: calc(12px * var(--wb-scale));
     padding: calc(6px * var(--wb-scale)) calc(12px * var(--wb-scale));
-    font-size: calc(12px * var(--wb-scale));
+    font-size: var(--wb-font-size-sm);
     color: var(--wb-text-color);
     background: color-mix(in srgb, var(--wb-color-focus) 10%, var(--wb-page-bg));
     border-bottom: var(--wb-border-width) solid var(--wb-border-color);
@@ -51,7 +51,7 @@
 
 .editor-core__stage-btn {
     padding: calc(3px * var(--wb-scale)) calc(10px * var(--wb-scale));
-    font-size: calc(12px * var(--wb-scale));
+    font-size: var(--wb-font-size-sm);
     color: var(--wb-text-color);
     background: transparent;
     border: var(--wb-border-width) solid var(--wb-border-color);
@@ -154,6 +154,12 @@
 /* 整行新增：背景与文字同时变绿 */
 .editor-core .cm-diff-add {
     background: var(--wb-diff-add-bg);
+}
+
+/* 行跳转定位高亮：点击 AI 引用文件行范围时短暂突出目标行 */
+.editor-core .cm-jump-highlight {
+    background: color-mix(in srgb, var(--wb-color-focus) 20%, transparent);
+    box-shadow: inset 3px 0 0 var(--wb-color-focus);
 }
 
 .editor-core .cm-diff-add,
@@ -415,7 +421,7 @@
     color: var(--wb-text-color, #16181d) !important;
     box-shadow: var(--wb-shadow-popup, 0 4px 14px rgba(20, 26, 40, 0.12));
     font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
-    font-size: calc(12px * var(--wb-scale, 1));
+    font-size: calc(13px * var(--wb-scale, 1));
 }
 
 .cm-tooltip-autocomplete > ul {

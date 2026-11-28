@@ -29,6 +29,15 @@ export interface ModeBody {
 export interface RewindBody {
 	seq?: number;
 	text?: string;
+	mode?: string;
+	images?: PromptImageBody[];
+	imagePaths?: string[];
+}
+
+/// 删除消息入参
+export interface DeleteMessageBody {
+	seq?: number;
+	target?: "turn" | "assistant";
 }
 
 /// 目录信任确认入参
@@ -122,14 +131,39 @@ export class AgentController {
 		return this.agent.forward("POST", "/abort", {});
 	}
 
-	/** 撤回指定用户消息，可附带重发文本 */
+	/** 撤回指定用户消息，可附带重发文本与图片/模式 */
 	@HttpCode(HttpStatus.ACCEPTED)
 	@Post("rewind")
 	rewind(@Body() body: RewindBody): Promise<unknown> {
+		const images = Array.isArray(body?.images)
+			? body.images
+				.filter((image) => typeof image?.data === "string" && typeof image?.mimeType === "string")
+				.map((image) => ({ type: "image", data: image.data, mimeType: image.mimeType }))
+			: [];
 		return this.agent.forward("POST", "/rewind", {
 			seq: body?.seq,
 			text: typeof body?.text === "string" ? body.text : "",
+			mode: body?.mode,
+			images,
+			imagePaths: Array.isArray(body?.imagePaths) ? body.imagePaths : [],
 		});
+	}
+
+	/** 删除单轮对话或对应助手回复 */
+	@HttpCode(HttpStatus.OK)
+	@Post("delete")
+	deleteMessage(@Body() body: DeleteMessageBody): Promise<unknown> {
+		return this.agent.forward("POST", "/delete", {
+			seq: body?.seq,
+			target: body?.target === "assistant" ? "assistant" : "turn",
+		});
+	}
+
+	/** 清空全部对话历史 */
+	@HttpCode(HttpStatus.OK)
+	@Post("clear")
+	clear(): Promise<unknown> {
+		return this.agent.forward("POST", "/clear", {});
 	}
 
 	/** 回应目录信任确认 */

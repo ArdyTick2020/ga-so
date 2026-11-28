@@ -10,7 +10,7 @@ import { sideActivityBarFacade } from '@/workbench/sidebar_action'
 import type { SideActivityBarSlotFacade } from '@/workbench/sidebar_action'
 import type { ExplorerFacade } from '@/ability/core/explorer'
 import { readWorkspaceRootKey, writeWorkspaceRootKey } from '@/store'
-import { findWorkspaceNode, readWorkspaceRoots, refreshWorkspace } from '../request'
+import { connectWorkspaceWatch, findWorkspaceNode, readWorkspaceRoots, refreshWorkspace } from '../request'
 import { ensureRightPanelWidth } from '@/workbench/content'
 import { AI_PANEL_KEY, closeAiPanel, openAiPanel, toggleAiPanel } from '../editor_ai_part'
 import { beginWorkspaceCreate, cancelWorkspaceCreate, WORKSPACE_SIDEBAR_KEY, WORKSPACE_VIEW_KEY, writeWorkspaceRoot } from './logic'
@@ -103,9 +103,10 @@ export function handleWorkspaceSlotSelect(payload: SideActivityBarSlotFacade.Sel
 }
 
 /**
- * 恢复上次打开的工作区：首次进入默认展开服务端根目录，确保目录树立即可用
+ * 恢复上次打开的工作区：首次进入默认展开服务端根目录，并建立磁盘实时监听
  */
 export async function restoreWorkspaceSidebar(): Promise<void> {
+    connectWorkspaceWatch()
     await refreshWorkspace()
     const key = readWorkspaceRootKey()
     const saved = key ? findWorkspaceNode(key) : null
