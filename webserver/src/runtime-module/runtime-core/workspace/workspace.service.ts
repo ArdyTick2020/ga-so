@@ -1,8 +1,9 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, Optional } from "@nestjs/common";
 import { appConfig } from "../../../config/app.config";
 import { AppException } from "../../../common/errors";
+import { LspService } from "../../runtime-editor/lsp/lsp.service";
 import type {
 	CreateEntryBody,
 	FileContent,
@@ -44,7 +45,7 @@ export class WorkspaceService {
 	private readonly root: string;
 	private readonly rootKey: string;
 
-	constructor() {
+	constructor(@Optional() private readonly lsp?: LspService) {
 		const config = appConfig();
 		this.root = path.resolve(config.workspaceRoot);
 		this.rootKey = `/${path.basename(this.root)}`;
@@ -84,6 +85,7 @@ export class WorkspaceService {
 		if (!stat.isFile()) throw AppException.badRequest("目标不是文件");
 		const content = typeof body.content === "string" ? body.content : "";
 		await fs.writeFile(abs, content, "utf8");
+		this.lsp?.invalidate();
 		return { ok: true };
 	}
 
@@ -102,6 +104,7 @@ export class WorkspaceService {
 			// wx：目标已存在时直接报错，避免覆盖原文件
 			await fs.writeFile(target, "", { encoding: "utf8", flag: "wx" });
 		}
+		this.lsp?.invalidate();
 		return kind === "folder"
 			? { key: this.toKey(target), name, kind, children: [] }
 			: { key: this.toKey(target), name, kind, ext: this.extOf(name) };
@@ -112,6 +115,7 @@ export class WorkspaceService {
 		const abs = this.toAbs(key);
 		if (abs === this.root) throw AppException.badRequest("不能删除工作区根目录");
 		await fs.rm(abs, { recursive: true, force: false });
+		this.lsp?.invalidate();
 		return { ok: true };
 	}
 
@@ -124,6 +128,7 @@ export class WorkspaceService {
 		if (target !== abs) {
 			if (await this.exists(target)) throw AppException.conflict("同名文件已存在");
 			await fs.rename(abs, target);
+			this.lsp?.invalidate();
 		}
 		return { ok: true };
 	}

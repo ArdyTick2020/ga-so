@@ -53,7 +53,7 @@ export function registerAiPanel(): void {
                 key: 'search',
                 icon: 'Search',
                 title: '搜索对话',
-                onClick: () => toggleSearch(true)
+                onClick: () => toggleSearch()
             },
             {
                 key: 'close',

@@ -10,7 +10,7 @@ import { sideActivityBarFacade } from '@/workbench/sidebar_action'
 import type { SideActivityBarSlotFacade } from '@/workbench/sidebar_action'
 import type { ExplorerFacade } from '@/ability/core/explorer'
 import { readWorkspaceRootKey, writeWorkspaceRootKey } from '@/store'
-import { findWorkspaceNode, refreshWorkspace } from '../request'
+import { findWorkspaceNode, readWorkspaceRoots, refreshWorkspace } from '../request'
 import { ensureRightPanelWidth } from '@/workbench/content'
 import { AI_PANEL_KEY, closeAiPanel, openAiPanel, toggleAiPanel } from '../editor_ai_part'
 import { beginWorkspaceCreate, cancelWorkspaceCreate, WORKSPACE_SIDEBAR_KEY, WORKSPACE_VIEW_KEY, writeWorkspaceRoot } from './logic'
@@ -52,6 +52,12 @@ export function openWorkspaceSidebar(root: ExplorerFacade.Node): void {
                 icon: 'Sparkles',
                 title: 'AI 助手',
                 onClick: () => toggleAiPanel()
+            },
+            {
+                key: 'refresh',
+                icon: 'RefreshCw',
+                title: '刷新工作区',
+                onClick: () => void refreshWorkspace()
             },
             {
                 key: 'new-folder',
@@ -97,13 +103,18 @@ export function handleWorkspaceSlotSelect(payload: SideActivityBarSlotFacade.Sel
 }
 
 /**
- * 恢复上次打开的工作区：先拉取目录树，上次目录不存在时保持关闭
+ * 恢复上次打开的工作区：首次进入默认展开服务端根目录，确保目录树立即可用
  */
 export async function restoreWorkspaceSidebar(): Promise<void> {
-    const key = readWorkspaceRootKey()
-    if (!key) return
     await refreshWorkspace()
-    const node = findWorkspaceNode(key)
-    if (!node || node.kind !== 'folder') return
-    openWorkspaceSidebar(node)
+    const key = readWorkspaceRootKey()
+    const saved = key ? findWorkspaceNode(key) : null
+    if (saved && saved.kind === 'folder') {
+        openWorkspaceSidebar(saved)
+        return
+    }
+    const fallback = readWorkspaceRoots()[0]
+    if (fallback && fallback.kind === 'folder') {
+        openWorkspaceSidebar(fallback)
+    }
 }

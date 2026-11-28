@@ -131,27 +131,27 @@
 }
 
 /*--------------------------------------------
- * 内联 diff：新增行整行绿底绿字，删除行红底红字，行号槽显示 +/-
+ * 内联 diff：新增行绿底绿字，删除行红底红字，行内局部修改仅突出变化片段，行号槽显示 +/-
  *--------------------------------------------*/
 .editor-core {
     --wb-diff-add-bg: #e6ffec;
     --wb-diff-add-text: #1a7f37;
-    --wb-diff-add-strong: #abf2bc;
+    --wb-diff-add-strong: #9ae6b4;
     --wb-diff-del-bg: #ffecec;
     --wb-diff-del-text: #cf222e;
-    --wb-diff-del-strong: #ffc1c0;
+    --wb-diff-del-strong: #feb2b2;
 }
 
 .dark .editor-core {
     --wb-diff-add-bg: rgba(46, 160, 67, 0.16);
     --wb-diff-add-text: #56d364;
-    --wb-diff-add-strong: rgba(46, 160, 67, 0.32);
+    --wb-diff-add-strong: rgba(46, 160, 67, 0.36);
     --wb-diff-del-bg: rgba(248, 81, 73, 0.16);
     --wb-diff-del-text: #ff7b72;
-    --wb-diff-del-strong: rgba(248, 81, 73, 0.3);
+    --wb-diff-del-strong: rgba(248, 81, 73, 0.36);
 }
 
-/* 新增行：背景与文字同时变色，语法高亮也不能盖住 */
+/* 整行新增：背景与文字同时变绿 */
 .editor-core .cm-diff-add {
     background: var(--wb-diff-add-bg);
 }
@@ -159,6 +159,18 @@
 .editor-core .cm-diff-add,
 .editor-core .cm-diff-add span {
     color: var(--wb-diff-add-text) !important;
+}
+
+/* 行内微调的新增行：保留行内未改代码原本语法高亮，仅给变化词元加绿色底色 */
+.editor-core .cm-diff-add-partial {
+    background: color-mix(in srgb, var(--wb-diff-add-bg) 52%, transparent);
+}
+
+.editor-core .cm-diff-add-inline,
+.editor-core .cm-diff-add-inline span {
+    background: var(--wb-diff-add-strong);
+    color: var(--wb-diff-add-text) !important;
+    border-radius: 2px;
 }
 
 /* 行号槽的 + / - 标记 */
@@ -177,20 +189,26 @@
     color: var(--wb-diff-del-text);
 }
 
-/* 删除行：以块组件补在锚点后，保留原始行内容 */
+/* 删除行：以块组件补在锚点旁，保留字号同步，整行与行内局部差异分层渲染 */
 .editor-core .cm-diff-del-block {
     margin: calc(2px * var(--wb-scale)) 0;
     background: var(--wb-diff-del-bg);
     border-left: calc(2px * var(--wb-scale)) solid var(--wb-diff-del-text);
+    font-size: inherit;
 }
 
 .editor-core .cm-diff-del-line {
     display: flex;
     gap: calc(6px * var(--wb-scale));
-    padding-left: calc(4px * var(--wb-scale));
+    padding-left: calc(8px * var(--wb-scale));
     font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+    font-size: inherit;
     line-height: 1.65;
     white-space: pre;
+}
+
+.editor-core .cm-diff-del-line--partial {
+    background: color-mix(in srgb, var(--wb-diff-del-bg) 55%, transparent);
 }
 
 .editor-core .cm-diff-del-sign {
@@ -203,6 +221,18 @@
     color: var(--wb-diff-del-text);
     text-decoration: line-through;
     text-decoration-color: color-mix(in srgb, var(--wb-diff-del-text) 55%, transparent);
+}
+
+.editor-core .cm-diff-del-text--partial {
+    color: var(--wb-text-color-secondary);
+    text-decoration: none;
+}
+
+.editor-core .cm-diff-del-inline {
+    background: var(--wb-diff-del-strong);
+    color: var(--wb-diff-del-text);
+    text-decoration: line-through;
+    border-radius: 2px;
 }
 
 /*--------------------------------------------
@@ -290,7 +320,7 @@
 
 .diff-view__columns {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     position: sticky;
     top: 0;
     z-index: 1;
@@ -312,13 +342,15 @@
 
 .diff-view__row {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     border-bottom: 1px solid color-mix(in srgb, var(--wb-border-color) 50%, transparent);
 }
 
 .diff-view__cell {
     display: flex;
     min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
     padding: calc(1px * var(--wb-scale)) 0;
     white-space: pre;
 }
@@ -332,6 +364,21 @@
     color: var(--wb-diff-add-text, #1a7f37);
 }
 
+.diff-view__cell--add-partial {
+    background: rgba(46, 160, 67, 0.08);
+}
+
+.diff-view__inline-add {
+    background: rgba(46, 160, 67, 0.28);
+    color: #1a7f37;
+    border-radius: 2px;
+}
+
+.dark .diff-view__inline-add {
+    background: rgba(46, 160, 67, 0.36);
+    color: #56d364;
+}
+
 .diff-view__cell--del {
     background: var(--wb-diff-del-bg, rgba(248, 81, 73, 0.14));
 }
@@ -339,6 +386,78 @@
 .diff-view__cell--del .diff-view__text,
 .diff-view__cell--del .diff-view__no {
     color: var(--wb-diff-del-text, #cf222e);
+}
+
+.diff-view__cell--del-partial {
+    background: rgba(248, 81, 73, 0.08);
+}
+
+.diff-view__inline-del {
+    background: rgba(248, 81, 73, 0.28);
+    color: #cf222e;
+    text-decoration: line-through;
+    border-radius: 2px;
+}
+
+.dark .diff-view__inline-del {
+    background: rgba(248, 81, 73, 0.36);
+    color: #ff7b72;
+}
+
+/*--------------------------------------------
+ * CodeMirror LSP 自动补全浮层：对齐工作台明暗令牌，防止挂在 body 上后失色或被遮挡
+ *--------------------------------------------*/
+.cm-tooltip {
+    z-index: 1550 !important;
+    border: var(--wb-border-width, 1px) solid var(--wb-border-color, #d9d9d9) !important;
+    border-radius: calc(6px * var(--wb-scale, 1));
+    background: var(--wb-page-bg, #fff) !important;
+    color: var(--wb-text-color, #16181d) !important;
+    box-shadow: var(--wb-shadow-popup, 0 4px 14px rgba(20, 26, 40, 0.12));
+    font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+    font-size: calc(12px * var(--wb-scale, 1));
+}
+
+.cm-tooltip-autocomplete > ul {
+    max-height: 260px;
+    min-width: 220px;
+    padding: 4px;
+}
+
+.cm-tooltip-autocomplete > ul > li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px !important;
+    border-radius: 4px;
+    color: var(--wb-text-color, #16181d);
+}
+
+.cm-tooltip-autocomplete > ul > li[aria-selected] {
+    background: color-mix(in srgb, var(--wb-color-focus, #2f6fec) 16%, transparent) !important;
+    color: var(--wb-text-color, #16181d) !important;
+}
+
+.cm-tooltip-autocomplete .cm-completionMatchedText {
+    color: var(--wb-color-focus, #2f6fec);
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.cm-tooltip-autocomplete .cm-completionDetail {
+    margin-left: auto;
+    padding-left: 12px;
+    color: var(--wb-text-color-secondary, #83878f);
+    font-style: normal;
+    font-size: 0.9em;
+}
+
+.cm-tooltip-autocomplete .cm-completionInfo {
+    border-left: var(--wb-border-width, 1px) solid var(--wb-border-color, #d9d9d9);
+    background: var(--wb-page-bg, #fff);
+    color: var(--wb-text-color-secondary, #43464c);
+    padding: 6px 10px;
+    font-size: 0.9em;
 }
 
 .diff-view__cell--empty {

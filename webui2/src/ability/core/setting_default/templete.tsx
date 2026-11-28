@@ -43,7 +43,8 @@ function emptyForm(): CustomModelFormValues {
         apiKey: '',
         contextWindow: CUSTOM_MODEL_LIMITS.contextWindow.defaultValue,
         maxTokens: CUSTOM_MODEL_LIMITS.maxTokens.defaultValue,
-        reasoning: false
+        reasoning: false,
+        vision: false
     }
 }
 
@@ -60,7 +61,8 @@ function toForm(entry: CustomModelEntry): CustomModelFormValues {
         apiKey: entry.apiKey ?? '',
         contextWindow: entry.contextWindow ?? CUSTOM_MODEL_LIMITS.contextWindow.defaultValue,
         maxTokens: entry.maxTokens ?? CUSTOM_MODEL_LIMITS.maxTokens.defaultValue,
-        reasoning: !!entry.reasoning
+        reasoning: !!entry.reasoning,
+        vision: !!entry.vision
     }
 }
 
@@ -176,7 +178,8 @@ export function ModelSettingsTemplete() {
             ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
             contextWindow: form.contextWindow,
             maxTokens: form.maxTokens,
-            reasoning: form.reasoning
+            reasoning: form.reasoning,
+            vision: form.vision
         }
 
         setSaving(true)
@@ -236,7 +239,7 @@ export function ModelSettingsTemplete() {
                         onChange={value => void handleModelChange(value)}
                         options={models.map(model => ({
                             value: model.id,
-                            label: `${model.name}${model.custom ? ' · 自定义' : ''}`
+                            label: `${model.name}${model.vision ? ' · 识图' : ''}${model.custom ? ' · 自定义' : ''}`
                         }))}
                     />
                 )}
@@ -274,6 +277,7 @@ export function ModelSettingsTemplete() {
                                 <span className="model-settings__item-name">
                                     {entry.name || entry.id}
                                     <Tag bordered={false}>自定义</Tag>
+                                    {entry.vision ? <Tag color="green" bordered={false}>识图</Tag> : null}
                                 </span>
                                 <span className="model-settings__item-desc">{entry.id} · {entry.baseUrl}</span>
                             </div>
@@ -372,6 +376,14 @@ export function ModelSettingsTemplete() {
                         <Switch
                             checked={form.reasoning}
                             onChange={checked => setForm({ ...form, reasoning: checked })}
+                        />
+                    </div>
+
+                    <div className="model-settings__field model-settings__field--inline">
+                        <span className="model-settings__field-label">支持图片理解 (Vision)</span>
+                        <Switch
+                            checked={form.vision}
+                            onChange={checked => setForm({ ...form, vision: checked })}
                         />
                     </div>
                 </div>

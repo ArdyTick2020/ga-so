@@ -1,14 +1,15 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-25
- * @description Diff 页签：原文与 AI 改动后的并排对照，保留完整行号与增删高亮
+ * @description Diff 页签：原文与 AI 改动后的并排对照，支持行内词元级增删高亮
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
 import { useMemo } from 'react'
 import { ContentRegistry } from '@/workbench/content'
 import { Lucide } from '@/components/lucide'
-import { alignRows, diffStat } from '../shared/diff'
+import { alignRows, diffInlineTokens, diffStat } from '../shared/diff'
+import type { InlineSpan } from '../shared/diff'
 
 /// 打开 diff 页签的入参
 export interface DiffTabInput {
@@ -51,6 +52,13 @@ interface DiffViewProps {
     path: string
 }
 
+function renderInlineSpans(text: string, spans: InlineSpan[], cls: string) {
+    return spans.map((span, idx) => {
+        const slice = text.slice(span.from, span.to)
+        return span.changed ? <span key={idx} className={cls}>{slice}</span> : <span key={idx}>{slice}</span>
+    })
+}
+
 /**
  * 并排 diff 视图
  * @param props 前后文本与文件信息
@@ -81,26 +89,50 @@ function DiffView({ before, after, title, path }: DiffViewProps) {
                     <div className="diff-view__column-head">AI 改动后</div>
                 </div>
                 <div className="diff-view__rows">
-                    {visible.map((row, index) => (
-                        <div key={index} className="diff-view__row">
-                            <div className={[
-                                'diff-view__cell',
-                                row.kind === 'del' || row.kind === 'change' ? 'diff-view__cell--del' : '',
-                                row.kind === 'add' ? 'diff-view__cell--empty' : ''
-                            ].filter(Boolean).join(' ')}>
-                                <span className="diff-view__no">{row.left?.no ?? ''}</span>
-                                <span className="diff-view__text">{row.left?.text ?? ''}</span>
+                    {visible.map((row, index) => {
+                        const inline = row.kind === 'change' && row.left && row.right
+                            ? diffInlineTokens(row.left.text, row.right.text)
+                            : null
+                        const leftCls = row.kind === 'del' || (row.kind === 'change' && !inline?.partial)
+                            ? 'diff-view__cell--del'
+                            : row.kind === 'change' && inline?.partial
+                                ? 'diff-view__cell--del-partial'
+                                : row.kind === 'add'
+                                    ? 'diff-view__cell--empty'
+                                    : ''
+                        const rightCls = row.kind === 'add' || (row.kind === 'change' && !inline?.partial)
+                            ? 'diff-view__cell--add'
+                            : row.kind === 'change' && inline?.partial
+                                ? 'diff-view__cell--add-partial'
+                                : row.kind === 'del'
+                                    ? 'diff-view__cell--empty'
+                                    : ''
+
+                        return (
+                            <div key={index} className="diff-view__row">
+                                <div className={['diff-view__cell', leftCls].filter(Boolean).join(' ')}>
+                                    <span className="diff-view__no">{row.left?.no ?? ''}</span>
+                                    <span className="diff-view__text">
+                                        {row.left
+                                            ? inline?.partial
+                                                ? renderInlineSpans(row.left.text, inline.oldSpans, 'diff-view__inline-del')
+                                                : row.left.text
+                                            : ''}
+                                    </span>
+                                </div>
+                                <div className={['diff-view__cell', rightCls].filter(Boolean).join(' ')}>
+                                    <span className="diff-view__no">{row.right?.no ?? ''}</span>
+                                    <span className="diff-view__text">
+                                        {row.right
+                                            ? inline?.partial
+                                                ? renderInlineSpans(row.right.text, inline.newSpans, 'diff-view__inline-add')
+                                                : row.right.text
+                                            : ''}
+                                    </span>
+                                </div>
                             </div>
-                            <div className={[
-                                'diff-view__cell',
-                                row.kind === 'add' || row.kind === 'change' ? 'diff-view__cell--add' : '',
-                                row.kind === 'del' ? 'diff-view__cell--empty' : ''
-                            ].filter(Boolean).join(' ')}>
-                                <span className="diff-view__no">{row.right?.no ?? ''}</span>
-                                <span className="diff-view__text">{row.right?.text ?? ''}</span>
-                            </div>
-                        </div>
-                    ))}
+                        )
+                    })}
                     {rows.length > MAX_ROWS ? (
                         <div className="diff-view__more">差异行过多，仅展示前 {MAX_ROWS} 行，请应用后直接在编辑器中查看。</div>
                     ) : null}

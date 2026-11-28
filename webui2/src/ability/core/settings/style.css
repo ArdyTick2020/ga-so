@@ -7,7 +7,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: calc(16px * var(--wb-scale));
+    flex-wrap: wrap;
+    gap: calc(8px * var(--wb-scale)) calc(16px * var(--wb-scale));
     padding-right: calc(24px * var(--wb-scale));
 }
 
@@ -17,8 +18,9 @@
 }
 
 .settings-dialog .settings-dialog__search {
-    width: calc(240px * var(--wb-scale));
-    max-width: 60%;
+    flex: 0 1 calc(240px * var(--wb-scale));
+    min-width: calc(140px * var(--wb-scale));
+    max-width: 100%;
 }
 
 /* 面板主体：目录 / 分隔条 / 内容三列铺满弹窗正文 */

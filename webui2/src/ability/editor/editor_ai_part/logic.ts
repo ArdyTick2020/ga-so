@@ -24,6 +24,7 @@ import {
     openDiffTab,
     openEditorFile,
     readStagedEdits,
+    stageCodeToActiveEditor,
     stageEditorText
 } from '../editor_core_part'
 import { diffLines, diffStat } from '../shared/diff'
@@ -272,6 +273,7 @@ function toKey(raw: unknown): string | null {
 function refPromptPath(key: string): string {
     const workspace = readWorkspace()
     const rootKey = workspace?.rootKey || workspace?.tree?.key || ''
+    if (rootKey && key === rootKey) return '.'
     return rootKey && key.startsWith(`${rootKey}/`) ? key.slice(rootKey.length + 1) : key
 }
 
@@ -784,14 +786,13 @@ export function connectAgent(): void {
 }
 
 /**
- * 组装发给模型的提示词：引用只给路径，代码片段给代码块，图片给相对路径
+ * 组装发给模型的提示词：引用只给路径，代码片段给代码块；图片路径由服务端统一追加避免重复
  * @param text 用户输入
  * @param refs 文件 / 目录引用
  * @param selections 代码片段引用
- * @param images 图片引用
- * @returns 完整提示词
+ * @returns 完整提示词（永远非空）
  */
-function buildPrompt(text: string, refs: AiFileRef[], selections: AiSelectionRef[], images: AiImageRef[]): string {
+function buildPrompt(text: string, refs: AiFileRef[], selections: AiSelectionRef[]): string {
     const parts: string[] = []
     if (refs.length) {
         parts.push(`请参考以下${refs.some(item => item.kind === 'folder') ? '文件与目录' : '文件'}（需要时用 read 工具读取）：\n${refs.map(item => `- ${refPromptPath(item.path)}${item.kind === 'folder' ? '/' : ''}`).join('\n')}`)
@@ -799,29 +800,28 @@ function buildPrompt(text: string, refs: AiFileRef[], selections: AiSelectionRef
     if (selections.length) {
         parts.push(`用户框选了以下代码：\n${selections.map(item => `\`\`\`${item.name.split('.').pop() ?? ''}\n// ${refPromptPath(item.path)}:${item.from}-${item.to}\n${item.code}\n\`\`\``).join('\n')}`)
     }
-    if (images.length) {
-        parts.push(`用户上传了 ${images.length} 张图片：\n${images.map(item => `- ${item.path}`).join('\n')}`)
-    }
-    parts.push(text)
+    const clean = text.trim()
+    parts.push(clean || '请查看我附加的上下文内容（文件、代码片段或图片），并给出说明或处理。')
     return parts.join('\n\n')
 }
 
 /**
- * 发送消息：交给 pi-agent，回复通过 SSE 流式回来
+ * 发送消息：交给 pi-agent，回复通过 SSE 流式回来；支持纯附件/纯图片发送
  * @param message 用户输入
  */
 export async function sendMessage(message: string): Promise<void> {
     const text = message.trim()
-    if (!text || state.sending || state.busy) return
     const refs = [...state.references]
     const selections = [...state.selections]
     const images = [...state.images]
-    const prompt = buildPrompt(text, refs, selections, images)
+    if ((!text && !refs.length && !selections.length && !images.length) || state.sending || state.busy) return
+    const prompt = buildPrompt(text, refs, selections)
+    const displayText = text || (images.length ? `已发送 ${images.length} 张图片` : '请查看附加的上下文')
 
     connectAgent()
     await ensureState()
     resetCapture()
-    pushUser(text, { refs, selections, images })
+    pushUser(displayText, { refs, selections, images })
     state.references = []
     state.selections = []
     state.images = []
@@ -1025,6 +1025,7 @@ export async function regenerateMessage(messageId: string): Promise<void> {
     await ensureState()
     const user = state.messages[userIndex]
     const seq = typeof user.seq === 'number' ? user.seq : 0
+    const promptText = buildPrompt(user.content, user.refs ?? [], user.selections ?? [])
     dropCards(state.messages.slice(userIndex + 1))
     state.messages.splice(userIndex + 1)
     resetCapture()
@@ -1033,14 +1034,14 @@ export async function regenerateMessage(messageId: string): Promise<void> {
     state.error = ''
     bump()
     try {
-        await post('/agent/rewind', { seq, text: user.content, mode: state.mode })
+        await post('/agent/rewind', { seq, text: promptText, mode: state.mode })
     } catch (error) {
         failRun(error)
     }
 }
 
 /**
- * 编辑后重新生成：撤回该条用户消息，按新内容重发
+ * 编辑后重新生成：撤回该条用户消息，按新内容重发并保留原有上下文引用
  * @param messageId 用户消息标识
  * @param content 编辑后的正文
  */
@@ -1055,6 +1056,7 @@ export async function regenerateEdited(messageId: string, content: string): Prom
 
     await ensureState()
     const seq = typeof user.seq === 'number' ? user.seq : 0
+    const promptText = buildPrompt(text, user.refs ?? [], user.selections ?? [])
     dropCards(state.messages.slice(index + 1))
     state.messages.splice(index + 1)
     user.content = text
@@ -1065,7 +1067,7 @@ export async function regenerateEdited(messageId: string, content: string): Prom
     state.error = ''
     bump()
     try {
-        await post('/agent/rewind', { seq, text, mode: state.mode })
+        await post('/agent/rewind', { seq, text: promptText, mode: state.mode })
     } catch (error) {
         failRun(error)
     }
@@ -1096,13 +1098,13 @@ export function openCardDiff(messageId: string, path: string): void {
 }
 
 /**
- * 应用单个文件的改动：待应用状态先暂存进编辑器，已暂存则直接落盘
+ * 应用单个文件的改动：已暂存的直接确认落盘；待应用/已取消/已回滚的重新暂存进编辑器等待顶部二次确认
  * @param messageId 消息标识
  * @param path 文件 key
  */
 export async function applyChange(messageId: string, path: string): Promise<void> {
     const card = state.messages.find(item => item.id === messageId)?.cards?.find(item => item.path === path)
-    if (!card || card.status === 'applied' || card.status === 'discarded') return
+    if (!card || card.status === 'applied') return
 
     const staged = readStagedEdits().find(item => item.path === path)
     if (staged) {
@@ -1122,11 +1124,6 @@ export async function applyChange(messageId: string, path: string): Promise<void
         bump()
         return
     }
-    if (state.mode === 'chat') {
-        card.status = 'reverted'
-        bump()
-        return
-    }
     await openEditorFile(node)
     ContentRegistry.activate?.(path)
     stageEditorText({
@@ -1142,6 +1139,15 @@ export async function applyChange(messageId: string, path: string): Promise<void
     })
     card.status = 'staged'
     bump()
+}
+
+/**
+ * 将 AI 回复中的代码块应用到当前编辑器并进入顶部二次确认
+ * @param code 代码块全文
+ * @returns 是否找到激活的编辑器文档
+ */
+export function applyCodeSnippetToEditor(code: string): boolean {
+    return stageCodeToActiveEditor(code)
 }
 
 /**
@@ -1205,7 +1211,10 @@ export async function setModel(modelId?: string, thinkingLevel?: string): Promis
         if (modelId) {
             state.modelId = modelId
             const found = state.availableModels.find(item => item.id === modelId)
-            if (found) state.model = found.name
+            if (found) {
+                state.model = found.name
+                if (typeof found.vision === 'boolean') state.vision = found.vision
+            }
         }
         if (thinkingLevel) state.thinkingLevel = thinkingLevel
         bump()
@@ -1319,6 +1328,7 @@ export function readAiChat(): AiChatView {
         modelId: state.modelId,
         availableModels: state.availableModels,
         thinkingLevel: state.thinkingLevel,
+        vision: state.vision,
         references: state.references,
         selections: state.selections,
         images: state.images,

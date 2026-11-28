@@ -19,6 +19,8 @@ async function bootstrap(): Promise<void> {
 	mkdirSync(config.dataDir, { recursive: true });
 
 	const app = await NestFactory.create<NestExpressApplication>(AppModule);
+	app.useBodyParser("json", { limit: "50mb" });
+	app.useBodyParser("urlencoded", { limit: "50mb", extended: true });
 	app.setGlobalPrefix(config.globalPrefix);
 	app.enableShutdownHooks();
 	mountWebUi(app, config.publicDir);

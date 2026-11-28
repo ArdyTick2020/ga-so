@@ -8,6 +8,7 @@ export interface CustomModelEntry {
     contextWindow?: number;
     maxTokens?: number;
     reasoning?: boolean;
+    vision?: boolean;
 }
 export declare const CUSTOM_PROVIDER_PREFIX = "custom:";
 export declare function customProviderId(id: string): string;

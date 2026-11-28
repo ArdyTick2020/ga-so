@@ -1,13 +1,13 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description 编辑器渲染：CodeMirror 6 + LSP 补全 + 内联 diff + 框选右键菜单
+ * @description 编辑器渲染：CodeMirror 6 + LSP 补全 + 内联 diff + 顶部二次确认 + 框选右键菜单
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { message } from 'antd'
-import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
+import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { Compartment, EditorState } from '@codemirror/state'
 import {
@@ -21,25 +21,32 @@ import {
     keymap,
     lineNumbers,
     placeholder,
-    rectangularSelection
+    rectangularSelection,
+    tooltips
 } from '@codemirror/view'
 import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { tags as t } from '@lezer/highlight'
 import { useAutoRef } from '@/workbench/useAutoRef'
+import { readTheme } from '@/ability/core/theme'
 import { showContextMenu } from '@/components/context-menu'
 import type { ContextMenuItem } from '@/components/context-menu'
 import { readSettings } from '@/store'
 import { emitSelectionToChat } from '../shared/bus'
+import { diffStat } from '../shared/diff'
 import { canFormat, formatText } from '../shared/format'
 import { createLspSource } from './lsp'
 import { diffMarkEffect, inlineDiffExtension, setDiffMark } from './diff-decorations'
+import { openDiffTab } from './diff-tab'
 import type { CodeEditorProps } from './declare'
 import {
     appearanceExtension,
+    applyStagedEdit,
+    discardStagedEdit,
     languageFor,
     readDraft,
     readStagedEdit,
+    readStagedEdits,
     registerEditorView,
     saveDraft,
     unregisterEditorView,
@@ -68,22 +75,27 @@ const IDEA_HIGHLIGHT = HighlightStyle.define([
     { tag: t.invalid, color: 'var(--wb-color-error)' }
 ])
 
-/// 编辑器主题：颜色全部取工作台设计令牌，跟随主内容面板配色
-const THEME = EditorView.theme({
-    '&': { height: '100%', backgroundColor: 'transparent', color: 'var(--wb-text-color)' },
-    '&.cm-focused': { outline: 'none' },
-    '.cm-scroller': { fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, 'Liberation Mono', monospace", lineHeight: '1.65' },
-    '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--wb-text-color-secondary)', borderRight: 'none' },
-    '.cm-activeLine': { backgroundColor: 'var(--wb-hover-bg)' },
-    '.cm-activeLineGutter': { backgroundColor: 'transparent' },
-    '.cm-content': { caretColor: 'var(--wb-color-focus)' },
-    '.cm-cursor': { borderLeftColor: 'var(--wb-color-focus)' },
-    '.cm-selectionBackground': { backgroundColor: 'color-mix(in srgb, var(--wb-color-focus) 22%, transparent)' },
-    '&.cm-focused .cm-selectionBackground': { backgroundColor: 'color-mix(in srgb, var(--wb-color-focus) 28%, transparent)' },
-    '.cm-placeholder': { color: 'var(--wb-text-color-secondary)' },
-    // 行号槽：固定窄列，露出 diff 的 +/- 而不让正文左右跳动
-    '.cm-diff-gutter': { width: 'calc(10px * var(--wb-scale))', minWidth: 'calc(10px * var(--wb-scale))' }
-})
+/**
+ * 编辑器主题工厂：同步暗黑标记，使 tooltip / selection 等内部默认样式正确切换
+ * @param dark 是否暗黑模式
+ */
+function buildEditorTheme(dark: boolean) {
+    return EditorView.theme({
+        '&': { height: '100%', backgroundColor: 'transparent', color: 'var(--wb-text-color)' },
+        '&.cm-focused': { outline: 'none' },
+        '.cm-scroller': { fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, 'Liberation Mono', monospace", lineHeight: '1.65' },
+        '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--wb-text-color-secondary)', borderRight: 'none' },
+        '.cm-activeLine': { backgroundColor: 'var(--wb-hover-bg)' },
+        '.cm-activeLineGutter': { backgroundColor: 'transparent' },
+        '.cm-content': { caretColor: 'var(--wb-color-focus)' },
+        '.cm-cursor': { borderLeftColor: 'var(--wb-color-focus)' },
+        '.cm-selectionBackground': { backgroundColor: 'color-mix(in srgb, var(--wb-color-focus) 22%, transparent)' },
+        '&.cm-focused .cm-selectionBackground': { backgroundColor: 'color-mix(in srgb, var(--wb-color-focus) 28%, transparent)' },
+        '.cm-placeholder': { color: 'var(--wb-text-color-secondary)' },
+        // 行号槽：固定窄列，露出 diff 的 +/- 而不让正文左右跳动
+        '.cm-diff-gutter': { width: 'calc(12px * var(--wb-scale))', minWidth: 'calc(12px * var(--wb-scale))' }
+    }, { dark })
+}
 
 /**
  * 把选中文本写进剪贴板
@@ -111,7 +123,14 @@ function openSelectionMenu(event: MouseEvent, view: EditorView, docKey: string):
     const text = view.state.sliceDoc(selection.from, selection.to)
     const ext = docKey.slice(docKey.lastIndexOf('.') + 1)
     const startLine = view.state.doc.lineAt(selection.from).number
-    const endLine = view.state.doc.lineAt(selection.to).number
+    let endLine = view.state.doc.lineAt(selection.to).number
+    // 整行选中到下一行第 0 列时，不把下一空行算进结束行号
+    if (hasSelection && selection.to > selection.from) {
+        const endLineInfo = view.state.doc.lineAt(selection.to)
+        if (endLineInfo.from === selection.to && endLine > startLine) {
+            endLine -= 1
+        }
+    }
     const headLine = view.state.doc.lineAt(selection.head).number
 
     const items: ContextMenuItem[] = [
@@ -170,7 +189,7 @@ function openSelectionMenu(event: MouseEvent, view: EditorView, docKey: string):
                 const to = hasSelection ? selection.to : view.state.doc.length
                 void (async () => {
                     try {
-                        const formatted = await formatText(view.state.sliceDoc(from, to), ext)
+                        const formatted = await formatText(view.state.sliceDoc(from, to), ext, hasSelection)
                         view.dispatch({ changes: { from, to, insert: formatted } })
                         message.success('已格式化')
                     } catch (error) {
@@ -202,7 +221,7 @@ function openSelectionMenu(event: MouseEvent, view: EditorView, docKey: string):
 
 /**
  * CodeMirror 编辑器：挂载时创建实例，卸载时销毁
- * 外观设置（字号 / Tab 宽度 / 自动换行）通过 Compartment 热替换，不重建视图
+ * 外观设置与主题通过 Compartment 热替换，不重建视图
  * @param props 文档标识与文件扩展名
  * @returns 编辑器宿主节点
  */
@@ -210,19 +229,25 @@ export function CodeEditor({ docKey, ext }: CodeEditorProps) {
     const hostRef = useRef<HTMLDivElement>(null)
     const viewRef = useRef<EditorView | null>(null)
     const appearanceRef = useRef(new Compartment())
+    const themeCompartmentRef = useRef(new Compartment())
+    const [applying, setApplying] = useState(false)
 
-    /// 渲染期读取外观设置：设置面板改动后这里会重新渲染并同步到视图
+    /// 渲染期读取外观设置与明暗主题
     const { fontSize, tabSize, wordWrap } = useAutoRef(() => readSettings().editor)
+    const themeMode = useAutoRef(() => readTheme())
 
-    /// 当前文档的 AI 待确认改动：用于内联 diff 高亮
+    /// 当前文档的 AI 待确认改动：用于内联 diff 高亮与多文件逐个确认
     const staged = useAutoRef(() => readStagedEdit(docKey))
+    const stagedCount = useAutoRef(() => readStagedEdits().length)
 
     useEffect(() => {
         const host = hostRef.current
         if (!host) return
 
         const appearance = appearanceRef.current
+        const themeComp = themeCompartmentRef.current
         const settings = readSettings().editor
+        const isDark = readTheme() === 'dark'
         const view = new EditorView({
             parent: host,
             state: EditorState.create({
@@ -238,6 +263,8 @@ export function CodeEditor({ docKey, ext }: CodeEditorProps) {
                     indentOnInput(),
                     bracketMatching(),
                     closeBrackets(),
+                    // 浮层挂到 body 并 fixed 定位，防止被父级 overflow: hidden 裁切
+                    tooltips({ parent: document.body, position: 'fixed' }),
                     autocompletion({
                         override: [createLspSource(docKey, ext)],
                         activateOnTyping: true,
@@ -250,7 +277,7 @@ export function CodeEditor({ docKey, ext }: CodeEditorProps) {
                     languageFor(ext),
                     syntaxHighlighting(IDEA_HIGHLIGHT),
                     placeholder('开始输入…'),
-                    THEME,
+                    themeComp.of(buildEditorTheme(isDark)),
                     inlineDiffExtension,
                     appearance.of(appearanceExtension(settings.fontSize, settings.tabSize, settings.wordWrap)),
                     keymap.of([
@@ -259,6 +286,8 @@ export function CodeEditor({ docKey, ext }: CodeEditorProps) {
                         ...searchKeymap,
                         ...historyKeymap,
                         ...completionKeymap,
+                        // Tab 优先接受补全候选，无补全浮窗时再缩进
+                        { key: 'Tab', run: acceptCompletion },
                         indentWithTab,
                         {
                             key: 'Mod-s',
@@ -306,6 +335,15 @@ export function CodeEditor({ docKey, ext }: CodeEditorProps) {
         })
     }, [fontSize, tabSize, wordWrap])
 
+    /// 明暗主题切换：同步更新 CodeMirror 暗黑标记
+    useEffect(() => {
+        const view = viewRef.current
+        if (!view) return
+        view.dispatch({
+            effects: themeCompartmentRef.current.reconfigure(buildEditorTheme(themeMode === 'dark'))
+        })
+    }, [themeMode])
+
     /// 待确认改动变化：重算内联 diff；取消 / 应用后清除
     useEffect(() => {
         const view = viewRef.current
@@ -317,8 +355,57 @@ export function CodeEditor({ docKey, ext }: CodeEditorProps) {
         view.dispatch({ effects: diffMarkEffect(staged.before, staged.after) })
     }, [staged?.before, staged?.after, Boolean(staged)])
 
+    const singleStats = staged ? diffStat(staged.before, staged.after) : null
+
+    const confirmCurrent = async (): Promise<void> => {
+        if (!staged || applying) return
+        setApplying(true)
+        try {
+            await applyStagedEdit(docKey)
+        } finally {
+            setApplying(false)
+        }
+    }
+
     return (
         <div className="editor-core-shell">
+            {staged && stagedCount > 1 && singleStats ? (
+                <div className="editor-core__stage">
+                    <span className="editor-core__stage-label">
+                        当前文件待确认（+{singleStats.added} / -{singleStats.removed}）
+                    </span>
+                    <span className="editor-core__stage-actions">
+                        <button
+                            type="button"
+                            className="editor-core__stage-btn"
+                            onClick={() => openDiffTab({
+                                path: staged.path,
+                                title: staged.title,
+                                before: staged.before,
+                                after: staged.after
+                            })}
+                        >
+                            对比差异
+                        </button>
+                        <button
+                            type="button"
+                            className="editor-core__stage-btn"
+                            onClick={() => discardStagedEdit(docKey)}
+                            disabled={applying}
+                        >
+                            取消应用
+                        </button>
+                        <button
+                            type="button"
+                            className="editor-core__stage-btn editor-core__stage-btn--primary"
+                            onClick={() => void confirmCurrent()}
+                            disabled={applying}
+                        >
+                            {applying ? '应用中…' : '确认应用'}
+                        </button>
+                    </span>
+                </div>
+            ) : null}
             <div className="editor-core" ref={hostRef} />
         </div>
     )

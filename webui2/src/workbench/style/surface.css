@@ -19,6 +19,8 @@
     flex-direction: column;
     flex: 1;
     min-width: 0;
+    min-height: 0;
+    height: 100%;
     /* 底部弹层推挤：让出弹层实高（上限由弹层逻辑夹到工作台一半，超出转覆盖） */
     padding-bottom: var(--wb-foot-push, 0px);
 }

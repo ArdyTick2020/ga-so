@@ -64,7 +64,9 @@ export {
     applyAllStagedEdits,
     discardAllStagedEdits,
     stageEditorText,
-    closeEditorFile
+    stageCodeToActiveEditor,
+    closeEditorFile,
+    closeEditorFilesByPrefix
 } from './logic'
 export type { CodeEditorProps, EditorDraft } from './declare'
 export type { StagedEdit, StagedEditInput } from './logic'

@@ -97,6 +97,12 @@
     padding: var(--wb-space-xs) var(--wb-space-md);
 }
 
+/* AI 对话面板自带外边距与独立滚动区：外层不重复加内边距，避免贴边裁切 */
+.side-popup .panel__sheet:has(> .ai-panel) {
+    padding: 0;
+    overflow: hidden;
+}
+
 .side-popup .panel__sheet--active {
     display: flex;
     flex-direction: column;
