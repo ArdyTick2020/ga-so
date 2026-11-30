@@ -39,32 +39,6 @@
         margin-inline-start: 0;
     }
 
-    /* 最右侧平台标识：浅橙底 + 红字 */
-    & .top-bar__badge {
-        display: inline-flex;
-        align-items: center;
-        flex: 0 0 auto;
-        gap: calc(6px * var(--wb-scale));
-        height: calc(24px * var(--wb-scale));
-        padding: 0 calc(10px * var(--wb-scale));
-        border-radius: 999px;
-        background: #fff1e6;
-        color: #de2810;
-        font-size: var(--wb-font-size-xs);
-        font-weight: 600;
-        letter-spacing: .02em;
-        line-height: 1;
-        white-space: nowrap;
-        user-select: none;
-    }
-
-    & .top-bar__badge-icon {
-        display: block;
-        flex: 0 0 auto;
-        width: calc(14px * var(--wb-scale));
-        height: calc(14px * var(--wb-scale));
-    }
-
     & .top-bar__git {
         display: flex;
         align-items: center;

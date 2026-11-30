@@ -86,6 +86,12 @@ export class AgentController {
 		return this.agent.forward("GET", "/state");
 	}
 
+	/** 导出完整对话历史（Markdown + 结构化消息） */
+	@Get("export")
+	exportHistory(): Promise<unknown> {
+		return this.agent.forward("GET", "/export");
+	}
+
 	/** SSE 事件流：原样透传子进程输出 */
 	@SkipTransform()
 	@Get("events")

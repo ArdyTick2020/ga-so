@@ -5,10 +5,9 @@
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
-import type { ReactNode } from 'react'
-
 /// 资源管理器对外暴露的节点契约
 export namespace ExplorerFacade {
+
     /// 节点类型：目录可展开，文件只响应打开
     export type NodeKind = 'folder' | 'file'
 
@@ -63,6 +62,20 @@ export interface ExplorerContextEvent {
 }
 
 /**
+ * 上传进度状态（支持普通文件与压缩包异步解压进度）
+ */
+export interface ExplorerUploadState {
+    active: boolean
+    phase: 'uploading' | 'extracting' | 'done' | 'error'
+    fileName: string
+    percent: number
+    extractedEntries?: number
+    totalEntries?: number
+    currentEntry?: string
+    message?: string
+}
+
+/**
  * 组件属性
  * - {@link roots} 根节点，由调用方注入（工作区请求结果）
  * - {@link scope} 显示范围，缺省显示全部
@@ -70,9 +83,7 @@ export interface ExplorerContextEvent {
  * - {@link onOpen} 双击打开，目录的双击由组件内部进入
  * - {@link onNavigate} 进入目录后回调，后退 / 前进 / 双击 / 面包屑都会触发
  * - {@link onContextMenu} 右键条目前景/空白处触发，由外部挂载新建/重命名/删除/添加到对话菜单
- * - {@link onPathChange} 当前目录变化回调，含初始目录
- * - {@link toolbarExtra} 命令条右侧的额外操作区（如上传按钮）
- * - {@link footerExtra} 内容区与状态栏之间的额外区域（如上传进度）
+ * - {@link onUploadFiles} 上传文件/压缩包并汇报进度
  */
 export interface ExplorerProps {
     roots?: ExplorerFacade.Node[]
@@ -80,11 +91,13 @@ export interface ExplorerProps {
     onSelect?: (node: ExplorerFacade.Node) => void
     onOpen?: (node: ExplorerFacade.Node) => void
     onNavigate?: (node: ExplorerFacade.Node) => void
-    onPathChange?: (node: ExplorerFacade.Node) => void
     onContextMenu?: (event: ExplorerContextEvent) => void
     onLoadChildren?: (key: string) => Promise<unknown> | void
-    toolbarExtra?: ReactNode
-    footerExtra?: ReactNode
+    onUploadFiles?: (
+        dirKey: string,
+        files: File[],
+        onProgress: (state: ExplorerUploadState) => void
+    ) => Promise<void>
 }
 
 /**
@@ -93,18 +106,14 @@ export interface ExplorerProps {
  * - {@link onConfirm} 点击「确定」时回调，带上当前选中的节点与显示范围
  * - {@link onContextMenu} 弹窗内文件树/条目右键菜单回调
  * - {@link onLoadChildren} 目录按需懒加载回调
- * - {@link onPathChange} 当前目录变化回调，供上传定位目标目录
- * - {@link toolbarExtra} 命令条右侧的额外操作区（如上传按钮）
- * - {@link footerExtra} 内容区与状态栏之间的额外区域（如上传进度）
+ * - {@link onUploadFiles} 上传文件/压缩包到当前目录回调
  */
 export interface ExplorerDialogProps {
     roots?: ExplorerFacade.Node[]
     onConfirm?: (node: ExplorerFacade.Node, scope: ExplorerScope) => void
     onContextMenu?: (event: ExplorerContextEvent) => void
     onLoadChildren?: (key: string) => Promise<unknown> | void
-    onPathChange?: (node: ExplorerFacade.Node) => void
-    toolbarExtra?: ReactNode
-    footerExtra?: ReactNode
+    onUploadFiles?: ExplorerProps['onUploadFiles']
 }
 
 /**
@@ -163,6 +172,8 @@ export interface ExplorerProxyData {
     selectItem: (node: ExplorerFacade.Node) => void
     openItem: (node: ExplorerFacade.Node) => void
     openContextMenu?: (node: ExplorerFacade.Node | null, x: number, y: number) => void
-    toolbarExtra?: ReactNode
-    footerExtra?: ReactNode
+    canUpload?: boolean
+    uploadState?: ExplorerUploadState | null
+    uploadFiles?: (files: File[]) => void
+    dismissUpload?: () => void
 }

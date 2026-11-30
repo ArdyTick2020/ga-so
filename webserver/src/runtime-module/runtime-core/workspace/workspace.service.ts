@@ -1,26 +1,17 @@
 import type { Dirent } from "node:fs";
-import { createWriteStream } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { Readable } from "node:stream";
-import { Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { Injectable, Optional } from "@nestjs/common";
-import { x as untar } from "tar";
-import { openPromise as openZip } from "yauzl";
 import { appConfig } from "../../../config/app.config";
 import { AppException } from "../../../common/errors";
 import { LspService } from "../../runtime-editor/lsp/lsp.service";
 import { WorkspaceWatchService } from "./workspace-watch.service";
 import type {
 	CreateEntryBody,
-	ExtractBody,
-	ExtractResult,
 	FileContent,
 	NodeKind,
 	RenameBody,
-	UploadInput,
-	UploadResult,
+	ResolvedWorkspaceFile,
 	WorkspaceChildrenResponse,
 	WorkspaceNode,
 	WorkspaceTree,
@@ -34,15 +25,6 @@ const MAX_ALLOWED_DEPTH = 6;
 /// 单次目录 peek 子目录数量的并发批次上限与目录数量上限，避免巨型目录阻塞接口
 const PEEK_CONCURRENCY = 16;
 const MAX_PEEK_FOLDERS = 160;
-
-/// 单个上传文件上限：1GB，超出立即中断并清理临时文件
-const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
-
-/// 解压后总大小上限：防止压缩炸弹撑爆磁盘
-const MAX_EXTRACT_BYTES = 4 * 1024 * 1024 * 1024;
-
-/// 上传临时文件前缀：与正式文件区分，目录列表里直接跳过
-const UPLOAD_TEMP_PREFIX = ".~upload-";
 
 /// 复用单一 Collator，避免排序时反复构造对象导致大目录耗时暴涨
 const ZH_COLLATOR = new Intl.Collator("zh-Hans-CN");
@@ -123,6 +105,121 @@ export class WorkspaceService {
 		};
 	}
 
+	/**
+	 * 按路径、后缀或文件名解析未展开深层目录中的文件（解决懒加载树未缓存时点击文件跳转报 404 问题）
+	 */
+	async resolveFile(rawPath?: string): Promise<ResolvedWorkspaceFile> {
+		await this.ensureRoot();
+		const clean = String(rawPath ?? "")
+			.trim()
+			.replace(/\\/g, "/")
+			.replace(/^(\.\/)+/, "")
+			.replace(/^\/+/, "");
+		if (!clean) throw AppException.badRequest("文件路径不能为空");
+
+		// 1. 尝试直接作为根 key 或工作区相对路径命中（O(1)）
+		const directCandidates: string[] = [];
+		const bareRoot = this.rootKey.replace(/^\/+/, "");
+		if (clean.startsWith(`${bareRoot}/`)) {
+			directCandidates.push(clean.slice(bareRoot.length + 1));
+		} else {
+			directCandidates.push(clean);
+		}
+		for (const rel of directCandidates) {
+			try {
+				const abs = path.resolve(this.root, rel);
+				if (abs !== this.root && abs.startsWith(this.root + path.sep)) {
+					const st = await fs.stat(abs);
+					if (st.isFile()) {
+						const name = path.basename(abs);
+						return { key: this.toKey(abs), name, ext: this.extOf(name) };
+					}
+				}
+			} catch {
+				// 继续深度检索
+			}
+		}
+
+		// 2. 广度优先扫描工作区（跳过 IGNORED），优先精确路径后缀，再匹配文件名
+		const targetLower = clean.toLowerCase();
+		const suffixNeedle = `/${targetLower}`;
+		const baseNeedle = path.basename(targetLower);
+		let suffixMatch: ResolvedWorkspaceFile | null = null;
+		let baseMatch: ResolvedWorkspaceFile | null = null;
+
+		const queue: string[] = [this.root];
+		let visitedDirs = 0;
+		const MAX_SCAN_DIRS = 4000;
+
+		while (queue.length > 0 && visitedDirs < MAX_SCAN_DIRS) {
+			const dirAbs = queue.shift()!;
+			visitedDirs += 1;
+			let entries: Dirent[];
+			try {
+				entries = await fs.readdir(dirAbs, { withFileTypes: true });
+			} catch {
+				continue;
+			}
+			for (const entry of entries) {
+				if (IGNORED.has(entry.name) || entry.isSymbolicLink()) continue;
+				const childAbs = path.join(dirAbs, entry.name);
+				if (entry.isDirectory()) {
+					queue.push(childAbs);
+					continue;
+				}
+				if (!entry.isFile()) continue;
+
+				const relSlash = path.relative(this.root, childAbs).split(path.sep).join("/").toLowerCase();
+				if (relSlash === targetLower || `/${relSlash}`.endsWith(suffixNeedle)) {
+					const name = entry.name;
+					return { key: this.toKey(childAbs), name, ext: this.extOf(name) };
+				}
+				if (!suffixMatch && relSlash.endsWith(targetLower)) {
+					suffixMatch = { key: this.toKey(childAbs), name: entry.name, ext: this.extOf(entry.name) };
+				} else if (!baseMatch && entry.name.toLowerCase() === baseNeedle) {
+					baseMatch = { key: this.toKey(childAbs), name: entry.name, ext: this.extOf(entry.name) };
+				}
+			}
+		}
+
+		if (suffixMatch) return suffixMatch;
+		if (baseMatch) return baseMatch;
+		throw AppException.notFound(`未找到文件: ${clean}`);
+	}
+
+	/** 列出工作区内文件路径列表（供 AI 助手应用目标弹窗检索未展开的深层文件） */
+	async listFiles(limit = 500): Promise<ResolvedWorkspaceFile[]> {
+		await this.ensureRoot();
+		const safeLimit = Math.min(Math.max(Number(limit) || 500, 1), 2000);
+		const results: ResolvedWorkspaceFile[] = [];
+		const queue: string[] = [this.root];
+
+		while (queue.length > 0 && results.length < safeLimit) {
+			const dirAbs = queue.shift()!;
+			let entries: Dirent[];
+			try {
+				entries = await fs.readdir(dirAbs, { withFileTypes: true });
+			} catch {
+				continue;
+			}
+			for (const entry of entries) {
+				if (IGNORED.has(entry.name) || entry.isSymbolicLink()) continue;
+				const childAbs = path.join(dirAbs, entry.name);
+				if (entry.isDirectory()) {
+					queue.push(childAbs);
+				} else if (entry.isFile()) {
+					results.push({
+						key: this.toKey(childAbs),
+						name: entry.name,
+						ext: this.extOf(entry.name),
+					});
+					if (results.length >= safeLimit) break;
+				}
+			}
+		}
+		return results;
+	}
+
 	/** 读取文件内容：只允许普通文件 */
 	async readFile(key?: string): Promise<FileContent> {
 		const abs = this.toAbs(key);
@@ -195,154 +292,6 @@ export class WorkspaceService {
 		return { ok: true };
 	}
 
-	/**
-	 * 流式上传单个文件：请求体直接写入磁盘，不做整包缓冲
-	 * 超过 1GB 立即中断；写入临时文件成功后再改名，失败不会留下半成品
-	 */
-	async uploadStream(input: UploadInput & { stream: Readable }): Promise<UploadResult> {
-		const dirAbs = this.toAbs(input.dir);
-		const dirStat = await this.statOrThrow(dirAbs);
-		if (!dirStat.isDirectory()) throw AppException.badRequest("上传目标不是目录");
-
-		const segments = this.assertRelativePath(input.name);
-		const abs = path.join(dirAbs, ...segments);
-		this.assertInsideRoot(abs);
-
-		const declared = typeof input.size === "number" && Number.isFinite(input.size) ? input.size : 0;
-		if (declared > MAX_UPLOAD_BYTES) throw AppException.badRequest("单个文件不能超过 1GB");
-
-		await fs.mkdir(path.dirname(abs), { recursive: true });
-		const temp = path.join(
-			path.dirname(abs),
-			`${UPLOAD_TEMP_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2, 8)}.part`,
-		);
-		let received = 0;
-		const counter = new Transform({
-			transform(chunk: Buffer, _encoding, callback) {
-				received += chunk.length;
-				if (received > MAX_UPLOAD_BYTES) {
-					callback(AppException.badRequest("单个文件不能超过 1GB，上传已中断"));
-					return;
-				}
-				callback(null, chunk);
-			},
-		});
-
-		try {
-			await pipeline(input.stream, counter, createWriteStream(temp, { flags: "wx" }));
-			// Windows 下 rename 不能覆盖已存在文件，先删旧文件再改名
-			await fs.rm(abs, { force: true });
-			await fs.rename(temp, abs);
-		} catch (cause) {
-			await fs.rm(temp, { force: true }).catch(() => undefined);
-			if (cause instanceof AppException) throw cause;
-			throw AppException.badRequest("上传已中断，请重试");
-		}
-
-		const key = this.toKey(abs);
-		this.watch?.emitLocalChange([key], [this.toKey(dirAbs)]);
-		return { ok: true, key, size: received };
-	}
-
-	/**
-	 * 解压压缩包到指定目录：目标必须在工作区内，条目路径禁止越界
-	 * 支持 zip / tar / tar.gz / tgz
-	 */
-	async extractArchive(body: ExtractBody): Promise<ExtractResult> {
-		const srcAbs = this.toAbs(body.key);
-		const srcStat = await this.statOrThrow(srcAbs);
-		if (!srcStat.isFile()) throw AppException.badRequest("只有压缩包文件支持解压");
-
-		const targetAbs = body.target ? this.toAbs(body.target) : this.defaultExtractTarget(srcAbs);
-		this.assertInsideRoot(targetAbs);
-		const targetStat = await fs.stat(targetAbs).catch(() => null);
-		if (targetStat && !targetStat.isDirectory()) throw AppException.badRequest("解压目标不是目录");
-		await fs.mkdir(targetAbs, { recursive: true });
-
-		const name = path.basename(srcAbs).toLowerCase();
-		let files = 0;
-		if (name.endsWith(".zip")) {
-			files = await this.extractZip(srcAbs, targetAbs);
-		} else if (name.endsWith(".tar") || name.endsWith(".tar.gz") || name.endsWith(".tgz")) {
-			files = await this.extractTar(srcAbs, targetAbs);
-		} else {
-			throw AppException.badRequest("暂不支持该压缩格式（支持 zip / tar / tar.gz / tgz）");
-		}
-
-		const targetKey = this.toKey(targetAbs);
-		this.watch?.emitLocalChange([], [targetKey, this.parentKeyOf(targetKey)]);
-		return { ok: true, target: targetKey, files };
-	}
-
-	/** 逐条流式解压 zip：每次只解一个条目，避免整包读入内存 */
-	private async extractZip(srcAbs: string, targetAbs: string): Promise<number> {
-		const zip = await openZip(srcAbs, {
-			lazyEntries: true,
-			autoClose: true,
-			decodeStrings: true,
-			validateEntrySizes: true,
-		});
-		let count = 0;
-		let total = 0;
-		try {
-			for await (const entry of zip.eachEntry()) {
-				const isDir = /[\\/]$/.test(entry.fileName);
-				const relative = normalizeArchiveEntry(entry.fileName);
-				if (!relative) continue;
-				const abs = path.resolve(targetAbs, relative);
-				this.assertInsideRoot(abs);
-				if (isDir) {
-					await fs.mkdir(abs, { recursive: true });
-					continue;
-				}
-				total += entry.uncompressedSize || 0;
-				if (total > MAX_EXTRACT_BYTES) throw AppException.badRequest("解压后总大小超过 4GB 上限");
-				await fs.mkdir(path.dirname(abs), { recursive: true });
-				const read = await zip.openReadStreamPromise(entry);
-				await pipeline(read, createWriteStream(abs));
-				count += 1;
-			}
-		} catch (cause) {
-			if (cause instanceof AppException) throw cause;
-			throw AppException.badRequest(`压缩包解析失败：${cause instanceof Error ? cause.message : "未知错误"}`);
-		} finally {
-			zip.close();
-		}
-		return count;
-	}
-
-	/** 流式解压 tar：filter 里统一做路径规范化与越界拦截 */
-	private async extractTar(srcAbs: string, targetAbs: string): Promise<number> {
-		let count = 0;
-		try {
-			await untar({
-				file: srcAbs,
-				cwd: targetAbs,
-				strict: true,
-				preservePaths: false,
-				filter: (_entryPath) => {
-					const relative = normalizeArchiveEntry(_entryPath);
-					if (!relative) return false;
-					const abs = path.resolve(targetAbs, relative);
-					this.assertInsideRoot(abs);
-					count += 1;
-					return true;
-				},
-			});
-		} catch (cause) {
-			if (cause instanceof AppException) throw cause;
-			throw AppException.badRequest(`压缩包解析失败：${cause instanceof Error ? cause.message : "未知错误"}`);
-		}
-		return count;
-	}
-
-	/** 默认解压目标：压缩包同目录下，以压缩包名（去掉压缩后缀）新建文件夹 */
-	private defaultExtractTarget(srcAbs: string): string {
-		const base = path.basename(srcAbs);
-		const name = base.replace(/\.(zip|tar\.gz|tgz|tar)$/i, "") || base;
-		return path.join(path.dirname(srcAbs), name);
-	}
-
 	private parentKeyOf(key: string): string {
 		if (key === this.rootKey) return this.rootKey;
 		const idx = key.lastIndexOf("/");
@@ -386,26 +335,6 @@ export class WorkspaceService {
 		return value;
 	}
 
-	/** 校验上传的相对文件名：允许带子目录层级，逐段拦截非法名与向上跳转 */
-	private assertRelativePath(name?: unknown): string[] {
-		const raw = typeof name === "string" ? name.replace(/\\/g, "/").trim() : "";
-		const segments = raw.split("/").filter((segment) => segment.length > 0);
-		if (!segments.length) throw AppException.badRequest("缺少文件名");
-		for (const segment of segments) {
-			if (segment === "." || segment === ".." || /[:*?"<>|\x00-\x1f]/.test(segment)) {
-				throw AppException.badRequest("文件名不合法");
-			}
-		}
-		return segments;
-	}
-
-	/** 确认绝对路径没有跳出工作区根 */
-	private assertInsideRoot(abs: string): void {
-		if (abs !== this.root && !abs.startsWith(this.root + path.sep)) {
-			throw AppException.badRequest("路径超出工作区范围");
-		}
-	}
-
 	/** 同级排序：目录在前，名称按中文比较（复用 Collator） */
 	private compareNodes(a: WorkspaceNode, b: WorkspaceNode): number {
 		if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
@@ -433,7 +362,6 @@ export class WorkspaceService {
 
 		for (const entry of entries) {
 			if (IGNORED.has(entry.name)) continue;
-			if (entry.name.startsWith(UPLOAD_TEMP_PREFIX)) continue;
 			if (entry.isSymbolicLink()) continue;
 			if (entry.isDirectory()) {
 				folders.push(entry);
@@ -512,7 +440,7 @@ export class WorkspaceService {
 			let seen = 0;
 			for await (const entry of dir) {
 				seen += 1;
-				if (IGNORED.has(entry.name) || entry.name.startsWith(UPLOAD_TEMP_PREFIX) || entry.isSymbolicLink()) continue;
+				if (IGNORED.has(entry.name) || entry.isSymbolicLink()) continue;
 				if (entry.isDirectory()) {
 					hasChildren = true;
 					hasSubdirs = true;
@@ -569,22 +497,4 @@ export class WorkspaceService {
 			return false;
 		}
 	}
-}
-
-/**
- * 压缩包条目路径归一化：统一用 /，去掉前导 ./ 与空段
- * 绝对路径、盘符与 .. 段直接判为非法，返回空串由调用方跳过
- * @param raw 压缩包内的原始条目名
- * @returns 安全的相对路径，非法返回空串
- */
-function normalizeArchiveEntry(raw: string): string {
-	const value = raw.replace(/\\/g, "/").replace(/^\.\/+/, "").trim();
-	if (!value || value.startsWith("/") || /^[a-zA-Z]:/.test(value)) return "";
-	const segments: string[] = [];
-	for (const segment of value.split("/")) {
-		if (!segment || segment === ".") continue;
-		if (segment === "..") return "";
-		segments.push(segment);
-	}
-	return segments.join("/");
 }

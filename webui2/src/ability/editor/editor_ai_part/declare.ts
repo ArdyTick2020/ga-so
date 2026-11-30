@@ -27,23 +27,6 @@ export interface AiTool {
     summary: string
     status: ToolStatus
     durationMs?: number
-    /** 开始时间：与压缩记录一起按时间排序展示 */
-    at?: number
-}
-
-/**
- * 一次自动上下文压缩
- * - {@link kind} summary=生成摘要，prune=裁剪旧消息
- * - {@link pruned} 被压缩掉的消息条数
- * - {@link ratio} 触发时的上下文占用比例
- */
-export interface AiCompaction {
-    id: string
-    kind: 'summary' | 'prune'
-    pruned: number
-    ratio: number
-    durationMs?: number
-    at: number
 }
 
 /**
@@ -96,16 +79,12 @@ export interface AiMessage {
     ts: number
     seq?: number
     failed?: boolean
-    /** 系统提示（如上下文溢出被截断），以红字显示在气泡底部 */
-    notice?: string
     streaming?: boolean
     thinking?: string
     refs?: AiFileRef[]
     selections?: AiSelectionRef[]
     images?: AiImageRef[]
     tools?: AiTool[]
-    /** 本轮自动上下文压缩记录，和工具行一起按时间展示 */
-    compactions?: AiCompaction[]
     cards?: AiCard[]
     summary?: AiChangeSummary
 }
@@ -177,4 +156,5 @@ export interface AiChatView {
     searchHits: AiSearchHit[]
     focusId: string
     focusNonce: number
+    hydratedNonce: number
 }

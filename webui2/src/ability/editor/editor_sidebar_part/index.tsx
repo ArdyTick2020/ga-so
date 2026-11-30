@@ -13,13 +13,7 @@ import { readWorkspaceRootKey, writeWorkspaceRootKey } from '@/store'
 import { connectWorkspaceWatch, findWorkspaceNode, readWorkspaceRoots, refreshWorkspace } from '../request'
 import { ensureRightPanelWidth } from '@/workbench/content'
 import { AI_PANEL_KEY, closeAiPanel, openAiPanel, toggleAiPanel } from '../editor_ai_part'
-import {
-    beginWorkspaceCreate,
-    cancelWorkspaceCreate,
-    WORKSPACE_SIDEBAR_KEY,
-    WORKSPACE_VIEW_KEY,
-    writeWorkspaceRoot
-} from './logic'
+import { beginWorkspaceCreate, cancelWorkspaceCreate, WORKSPACE_SIDEBAR_KEY, WORKSPACE_VIEW_KEY, writeWorkspaceRoot } from './logic'
 import { WorkspaceTree } from './templete'
 
 /// 面板标题：没有选过目录时不显示

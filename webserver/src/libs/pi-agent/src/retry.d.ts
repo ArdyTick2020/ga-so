@@ -4,8 +4,6 @@ export interface RetryOptions {
     maxAttempts?: number;
     baseDelayMs?: number;
     maxDelayMs?: number;
-    /** 传给 provider 层的重试次数；连接被对端关闭（如 UND_ERR_SOCKET）由它在请求阶段重试 */
-    providerMaxRetries?: number;
 }
 /**
  * 给模型 streamFn 包一层指数退避重试。

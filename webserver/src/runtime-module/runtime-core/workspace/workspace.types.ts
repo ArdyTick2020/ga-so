@@ -56,29 +56,10 @@ export interface RenameBody {
 	name?: string;
 }
 
-/** 上传入参：dir 为目标目录 key，name 为含相对层级的文件名（文件夹上传时带子路径） */
-export interface UploadInput {
-	dir?: string;
-	name?: string;
-	size?: number;
-}
-
-/** 上传结果 */
-export interface UploadResult {
-	ok: true;
+/** 路径索引解析结果 */
+export interface ResolvedWorkspaceFile {
 	key: string;
-	size: number;
+	name: string;
+	ext: string;
 }
 
-/** 解压入参：key 为压缩包节点 key，target 为解压目标目录 key */
-export interface ExtractBody {
-	key?: string;
-	target?: string;
-}
-
-/** 解压结果 */
-export interface ExtractResult {
-	ok: true;
-	target: string;
-	files: number;
-}

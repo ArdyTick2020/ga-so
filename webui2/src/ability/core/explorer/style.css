@@ -167,25 +167,79 @@
     background: var(--wb-hover-bg);
 }
 
-/* 命令条右侧的额外操作区：上传按钮等 */
-.explorer__command-extra {
-    display: flex;
-    align-items: center;
-    gap: var(--wb-space-xs);
-    margin-inline-start: auto;
+.explorer__cmd:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
 }
 
-/* 上传入口按钮组 */
-.explorer__upload-actions {
-    display: flex;
-    align-items: center;
-    gap: var(--wb-space-2xs);
+.explorer-spin {
+    animation: explorer-rotate 1s linear infinite;
 }
 
-.explorer__upload-actions .explorer__cmd:disabled {
+@keyframes explorer-rotate {
+    to { transform: rotate(360deg); }
+}
+
+.explorer__upload {
+    display: flex;
+    flex-direction: column;
+    gap: calc(4px * var(--wb-scale));
+    flex: 0 0 auto;
+    padding: var(--wb-space-xs) var(--wb-space-md);
+    border-bottom: var(--wb-border-width) solid var(--wb-border-color);
+    background: color-mix(in srgb, var(--wb-color-focus) 7%, var(--wb-page-bg));
+    font-size: var(--wb-font-size-xs);
+}
+
+.explorer__upload--done {
+    background: color-mix(in srgb, var(--wb-color-success, #22c55e) 10%, var(--wb-page-bg));
+    color: var(--wb-color-success, #16a34a);
+}
+
+.explorer__upload--error {
+    background: color-mix(in srgb, var(--wb-color-error, #ef4444) 10%, var(--wb-page-bg));
+    color: var(--wb-color-error, #cf222e);
+}
+
+.explorer__upload-info {
+    display: flex;
+    align-items: center;
+    gap: var(--wb-space-sm);
+    min-width: 0;
+}
+
+.explorer__upload-title {
+    flex: 0 0 auto;
+    font-weight: 500;
+}
+
+.explorer__upload-entry {
+    flex: 1;
+    min-width: 0;
     color: var(--wb-text-color-secondary);
-    opacity: .5;
-    cursor: default;
+}
+
+.explorer__upload-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: auto;
+    padding: 2px;
+    border: none;
+    border-radius: var(--wb-radius-sm);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+}
+
+.explorer__upload-close:hover {
+    background: var(--wb-hover-bg);
+}
+
+.explorer__content--drag {
+    outline: 2px dashed var(--wb-color-focus);
+    outline-offset: -4px;
+    background: color-mix(in srgb, var(--wb-color-focus) 6%, transparent);
 }
 
 /* ============ 主体：导航树 + 内容区 ============ */
@@ -420,91 +474,6 @@
 }
 
 /* ============ 状态栏 ============ */
-
-/* 内容区与状态栏之间的额外区域：上传进度 */
-.explorer__footer {
-    flex: 0 0 auto;
-    padding: var(--wb-space-xs) var(--wb-space-md);
-    border-top: var(--wb-border-width) solid var(--wb-border-color);
-    background: var(--wb-page-bg);
-}
-
-/* ============ 上传进度 / 完成提示 ============ */
-
-.workspace-upload {
-    display: flex;
-    flex-direction: column;
-    gap: var(--wb-space-3xs);
-}
-
-.workspace-upload__row {
-    display: flex;
-    align-items: center;
-    gap: var(--wb-space-xs);
-    font-size: var(--wb-font-size-xs);
-    color: var(--wb-text-color-secondary);
-}
-
-.workspace-upload__icon {
-    flex: 0 0 auto;
-    color: var(--wb-color-focus);
-    --wb-icon-size: var(--icon-size-sm);
-}
-
-.workspace-upload__name {
-    flex: 1 1 auto;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--wb-text-color);
-}
-
-.workspace-upload__count {
-    flex: 0 0 auto;
-    font-variant-numeric: tabular-nums;
-}
-
-.workspace-upload__bar {
-    height: calc(4px * var(--wb-scale));
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--wb-text-color) 12%, transparent);
-    overflow: hidden;
-}
-
-.workspace-upload__bar > i {
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: var(--wb-color-focus);
-    transition: width 0.12s linear;
-}
-
-.workspace-upload--done {
-    flex-direction: row;
-    align-items: center;
-    gap: var(--wb-space-xs);
-    font-size: var(--wb-font-size-xs);
-    color: var(--wb-text-color-secondary);
-}
-
-/* ============ 解压目标弹窗 ============ */
-
-.workspace-extract__label {
-    margin: 0 0 var(--wb-space-sm);
-    font-size: var(--wb-font-size-sm);
-    color: var(--wb-text-color-secondary);
-}
-
-.workspace-extract__hint {
-    margin: var(--wb-space-xs) 0 0;
-    font-size: var(--wb-font-size-xs);
-    line-height: 1.5;
-    color: var(--wb-text-color-secondary);
-}
-
-.workspace-extract__hint.is-error {
-    color: var(--wb-color-danger, #e5484d);
-}
 
 .explorer__status {
     display: flex;

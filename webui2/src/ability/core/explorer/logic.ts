@@ -83,20 +83,8 @@ export function folderRows(
     return rows
 }
 
-/// 可解压的压缩包后缀：目录范围下仍需展示，便于右键解压
-const ARCHIVE_RE = /\.(zip|tar|tar\.gz|tgz)$/i
-
 /**
- * 判断是否为压缩包：目录范围也会展示压缩包
- * @param node 当前节点
- * @returns 是压缩包返回 true
- */
-export function isArchiveNode(node: ExplorerFacade.Node): boolean {
-    return node.kind === 'file' && ARCHIVE_RE.test(node.name)
-}
-
-/**
- * 按显示范围过滤：目录视图保留目录与压缩包，文件视图只留文件
+ * 按显示范围过滤：目录视图只留目录，文件视图只留文件
  * @param nodes 当前层节点
  * @param scope 显示范围
  * @returns 过滤后的节点
@@ -105,7 +93,7 @@ export function filterByScope(
     nodes: ExplorerFacade.Node[],
     scope: ExplorerScope
 ): ExplorerFacade.Node[] {
-    if (scope === 'folder') return nodes.filter(node => node.kind === 'folder' || isArchiveNode(node))
+    if (scope === 'folder') return nodes.filter(node => node.kind === 'folder')
     if (scope === 'file') return nodes.filter(node => node.kind === 'file')
     return nodes
 }

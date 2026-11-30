@@ -26,6 +26,7 @@ import type {
     ExplorerProps,
     ExplorerProxyData,
     ExplorerScope,
+    ExplorerUploadState,
     ExplorerView
 } from './declare'
 import './style.css'
@@ -40,14 +41,14 @@ const DIALOG_TITLE: Record<ExplorerScope, string> = {
 /// 空状态文案：按显示范围提示当前目录为什么没有内容
 const EMPTY_TEXT: Record<ExplorerScope, string> = {
     all: '此文件夹为空',
-    folder: '没有子文件夹或压缩包',
+    folder: '没有子文件夹',
     file: '没有可打开的文件'
 }
 
 /// 状态栏右侧的范围提示
 const SCOPE_HINT: Record<ExplorerScope, string> = {
     all: '',
-    folder: '仅显示文件夹与压缩包',
+    folder: '仅显示文件夹',
     file: '仅显示文件'
 }
 
@@ -65,11 +66,9 @@ export function Explorer({
     onSelect,
     onOpen,
     onNavigate,
-    onPathChange,
     onContextMenu,
     onLoadChildren,
-    toolbarExtra,
-    footerExtra
+    onUploadFiles
 }: ExplorerProps = {}) {
     /// 根目录 key：作为初始路径与历史起点
     const rootKey = roots[0]?.key ?? ''
@@ -87,6 +86,31 @@ export function Explorer({
     const [view, setView] = useState<ExplorerView>('grid')
     const [loadingKey, setLoadingKey] = useState('')
     const [displayLimit, setDisplayLimit] = useState(RENDER_CHUNK)
+    const [uploadState, setUploadState] = useState<ExplorerUploadState | null>(null)
+    const uploadTimerRef = useRef<number | null>(null)
+
+    useEffect(() => () => {
+        if (uploadTimerRef.current !== null) window.clearTimeout(uploadTimerRef.current)
+    }, [])
+
+    const handleUploadFiles = useCallback((files: File[]) => {
+        if (!onUploadFiles || !files.length) return
+        if (uploadTimerRef.current !== null) {
+            window.clearTimeout(uploadTimerRef.current)
+            uploadTimerRef.current = null
+        }
+        const targetDir = path || rootKey
+        void onUploadFiles(targetDir, files, next => {
+            setUploadState(next)
+        }).finally(() => {
+            // 兜底保证绝不残留 active=true 状态
+            setUploadState(prev => (prev?.active ? { ...prev, active: false, phase: prev.phase === 'extracting' ? 'done' : prev.phase } : prev))
+            uploadTimerRef.current = window.setTimeout(() => {
+                setUploadState(prev => (prev && !prev.active && prev.phase === 'done' ? null : prev))
+                uploadTimerRef.current = null
+            }, 3200)
+        })
+    }, [onUploadFiles, path, rootKey])
 
     const ensureLoaded = useCallback((key: string): void => {
         if (!key || !onLoadChildren) return
@@ -113,12 +137,6 @@ export function Explorer({
     useEffect(() => {
         setDisplayLimit(RENDER_CHUNK)
     }, [path, query, scope])
-
-    /// 当前目录回报外部：初始根目录也回报一次，上传据此定位目标
-    useEffect(() => {
-        const node = findNode(roots, path)
-        if (node) onPathChange?.(node)
-    }, [roots, path, onPathChange])
 
     const crumbs = useMemo(() => pathOf(roots, path), [roots, path])
 
@@ -281,8 +299,10 @@ export function Explorer({
         selectItem,
         openItem,
         openContextMenu,
-        toolbarExtra,
-        footerExtra
+        canUpload: Boolean(onUploadFiles),
+        uploadState,
+        uploadFiles: handleUploadFiles,
+        dismissUpload: () => setUploadState(null)
     }
 
     return <ExplorerTemplete proxyData={proxyData} />
@@ -293,15 +313,7 @@ export function Explorer({
  * @param props 确认回调：取消不触发
  * @returns antd Modal 节点
  */
-export function ExplorerDialog({
-    roots = [],
-    onConfirm,
-    onContextMenu,
-    onLoadChildren,
-    onPathChange,
-    toolbarExtra,
-    footerExtra
-}: ExplorerDialogProps = {}) {
+export function ExplorerDialog({ roots = [], onConfirm, onContextMenu, onLoadChildren, onUploadFiles }: ExplorerDialogProps = {}) {
     const open = useAutoRef(() => explorerFacade.isOpen())
     const scope = useAutoRef(() => explorerFacade.scope())
     /// 本次弹窗内最后一次选中 / 进入的节点：只有点「确定」才生效
@@ -360,9 +372,7 @@ export function ExplorerDialog({
                     }}
                     onContextMenu={onContextMenu}
                     onLoadChildren={onLoadChildren}
-                    onPathChange={onPathChange}
-                    toolbarExtra={toolbarExtra}
-                    footerExtra={footerExtra}
+                    onUploadFiles={onUploadFiles}
                 />
             </div>
         </Modal>
@@ -379,6 +389,7 @@ export type {
     ExplorerProps,
     ExplorerProxyData,
     ExplorerScope,
+    ExplorerUploadState,
     ExplorerView
 } from './declare'
 export { explorerFacade, findNode } from './logic'

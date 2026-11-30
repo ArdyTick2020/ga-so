@@ -7,12 +7,10 @@ import * as path from "node:path";
  */
 const projectRoot = path.resolve(__dirname, "../..");
 
-/**
- * 默认全局工作区：由启动方自身的资源目录决定，不预设优先级
- * 从 dist 启动时 __dirname = <root>/dist/config → <root>/dist/resource/META-INF/target
- * 从源码启动时 __dirname = <root>/src/config → <root>/src/resource/META-INF/target
- */
+/** 默认全局工作区：优先源码内的 resource/META-INF/target，独立部署 dist 时回退到 dist/resource/META-INF/target */
 function resolveDefaultWorkspace(): string {
+	const srcTarget = path.join(projectRoot, "src", "resource", "META-INF", "target");
+	if (existsSync(path.join(projectRoot, "src"))) return srcTarget;
 	return path.join(__dirname, "..", "resource", "META-INF", "target");
 }
 

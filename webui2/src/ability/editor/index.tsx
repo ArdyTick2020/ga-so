@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { Input, message, Modal } from 'antd'
 import { explorerFacade } from '@/ability/core/explorer'
 import type { ExplorerContextEvent, ExplorerFacade, ExplorerScope } from '@/ability/core/explorer'
@@ -6,12 +5,12 @@ import { showContextMenu } from '@/components/context-menu'
 import type { ContextMenuItem } from '@/components/context-menu'
 import { sideActivityBarFacade } from '@/workbench/sidebar_action'
 import type { SideActivityBarLogoMenuFacade } from '@/workbench/sidebar_action'
-import { closeEditorFilesByPrefix, openEditorFile, registerReviewBar, restoreOpenTabs } from './editor_core_part'
+import { closeEditorFilesByPrefix, openEditorFile, registerReviewBar } from './editor_core_part'
 import { registerEditorSettings } from './editor_settings_part'
 import { openWorkspaceSidebar, restoreWorkspaceSidebar } from './editor_sidebar_part'
 import { AI_PANEL_KEY, openAiPanel, registerAiPanel } from './editor_ai_part'
 import { emitReferenceToChat } from './shared/bus'
-import { createEntry, deleteEntry, extractArchive, findWorkspaceNode, refreshWorkspace, renameEntry } from './request'
+import { createEntry, deleteEntry, findWorkspaceNode, refreshWorkspace, renameEntry } from './request'
 
 export { handleWorkspaceSlotSelect } from './editor_sidebar_part'
 
@@ -27,8 +26,7 @@ sideActivityBarFacade.register({
     title: 'AI 助手',
     order: -1
 })
-// 工作区就绪后恢复上次打开的编辑器页签
-void restoreWorkspaceSidebar().then(() => restoreOpenTabs())
+void restoreWorkspaceSidebar()
 
 /**
  * 弹出资源管理器弹窗并指定显示范围：先刷新目录树，再按范围打开
@@ -76,112 +74,11 @@ function promptEntryName(title: string, defaultValue: string, placeholder: strin
     })
 }
 
-/// 可解压的压缩包后缀
-const ARCHIVE_RE = /\.(zip|tar|tar\.gz|tgz)$/i
-
-/**
- * 判断是否为可解压的压缩包
- * @param name 文件名
- * @returns 是压缩包返回 true
- */
-export function isArchiveName(name: string): boolean {
-    return ARCHIVE_RE.test(name)
-}
-
-/**
- * 解析用户输入的解压目标：相对工作区根，禁止 .. 与盘符，不允许跳出根目录
- * @param raw 用户输入
- * @param rootKey 工作区根 key
- * @returns 目标目录 key，非法返回空串
- */
-function resolveExtractTarget(raw: string, rootKey: string): string {
-    const clean = raw.trim().replace(/\\/g, '/').replace(/^\.\/+/, '')
-    if (!clean || /(^|\/)\.\.(\/|$)/.test(clean) || /^[a-zA-Z]:/.test(clean)) return ''
-    if (clean === rootKey || clean.startsWith(`${rootKey}/`)) return clean
-    if (clean.startsWith('/')) return ''
-    return `${rootKey}/${clean.replace(/^\/+/, '')}`
-}
-
-/**
- * 解压目标弹窗：默认以压缩包名在同目录新建文件夹，可改成工作区内的相对路径
- * @param props 压缩包节点、工作区根与关闭回调
- * @returns 弹窗节点
- */
-export function ExtractTargetDialog(props: {
-    archive: ExplorerFacade.Node
-    rootKey: string
-    onClose: () => void
-}) {
-    const { archive, rootKey, onClose } = props
-    const defaultPath = archive.key.startsWith(`${rootKey}/`)
-        ? archive.key.slice(rootKey.length + 1)
-        : archive.name
-    const [value, setValue] = useState(() => defaultPath.replace(ARCHIVE_RE, ''))
-    const [error, setError] = useState('')
-    const [busy, setBusy] = useState(false)
-
-    /**
-     * 提交解压：路径非法时就地提示，不关闭弹窗
-     */
-    const submit = async (): Promise<void> => {
-        const target = resolveExtractTarget(value, rootKey)
-        if (!target) {
-            setError('请输入工作区内的相对路径，不能超出根目录')
-            return
-        }
-        setBusy(true)
-        try {
-            const result = await extractArchive({ key: archive.key, target })
-            message.success(`已解压 ${result.files} 个文件`)
-            onClose()
-        } catch (cause) {
-            setError(cause instanceof Error ? cause.message : '解压失败')
-        } finally {
-            setBusy(false)
-        }
-    }
-
-    return (
-        <Modal
-            open
-            title={`解压「${archive.name}」`}
-            width={460}
-            okText="开始解压"
-            cancelText="取消"
-            confirmLoading={busy}
-            onOk={() => void submit()}
-            onCancel={onClose}
-            destroyOnHidden
-        >
-            <div className="workspace-extract">
-                <p className="workspace-extract__label">解压到工作区内的目录，默认以压缩包名新建文件夹：</p>
-                <Input
-                    autoFocus
-                    value={value}
-                    placeholder="例如 docs/archive"
-                    onChange={event => {
-                        setValue(event.target.value)
-                        setError('')
-                    }}
-                    onPressEnter={() => void submit()}
-                />
-                <p className={`workspace-extract__hint${error ? ' is-error' : ''}`}>
-                    {error || '路径相对工作区根目录，不能超出根目录'}
-                </p>
-            </div>
-        </Modal>
-    )
-}
-
 /**
  * 资源管理器右键菜单：与左侧目录树一致，支持新建文件/文件夹、重命名、删除、打开与添加到对话
  * @param event 资源管理器上下文事件
- * @param options 额外动作：压缩包「解压到…」
  */
-export function handleExplorerContextMenu(
-    event: ExplorerContextEvent,
-    options?: { onExtract?: (node: ExplorerFacade.Node) => void }
-): void {
+export function handleExplorerContextMenu(event: ExplorerContextEvent): void {
     const target = event.node
     const parentKey = target
         ? (target.kind === 'folder' ? target.key : (event.currentDir?.key ?? ''))
@@ -251,14 +148,6 @@ export function handleExplorerContextMenu(
                     void openEditorFile(target)
                 }
             })
-            if (options?.onExtract && isArchiveName(target.name)) {
-                items.push({
-                    key: 'exp-extract',
-                    label: '解压到…',
-                    icon: 'FileArchive',
-                    onSelect: () => options.onExtract?.(target)
-                })
-            }
         } else {
             items.push({
                 key: 'exp-enter',

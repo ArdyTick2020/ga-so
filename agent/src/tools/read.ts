@@ -9,8 +9,13 @@ export interface ReadParams {
 	limit?: number; // 读取行数
 }
 
+export interface ReadToolOptions {
+	/** 开启后在同一未裁剪上下文中拦截完全相同的重复读取，防止死循环爆窗 */
+	dedupInContext?: boolean;
+}
+
 /** 与源码语义一致：带行号返回，便于 edit 精准定位 */
-export function createReadTool(cwd: string, cache?: ReadCache): AgentTool<ReadParams> {
+export function createReadTool(cwd: string, cache?: ReadCache, options?: ReadToolOptions): AgentTool<ReadParams> {
 	return {
 		name: "read",
 		label: "Read",
@@ -38,9 +43,24 @@ export function createReadTool(cwd: string, cache?: ReadCache): AgentTool<ReadPa
 
 			const all = raw.toString("utf8").split("\n");
 			const start = Math.max((params.offset ?? 1) - 1, 0);
-			const end = params.limit ? start + params.limit : all.length;
-			const slice = all.slice(start, end);
+			const end = params.limit ? Math.min(all.length, start + params.limit) : all.length;
 
+			if (options?.dedupInContext && cache) {
+				const check = cache.trackSlice(file, start + 1, end);
+				if (check.duplicate) {
+					return {
+						content: [
+							{
+								type: "text",
+								text: `[去重提示] ${file} 第 ${start + 1}-${end} 行（共 ${all.length} 行）内容自上次读取后未变化且仍在当前上下文中，请勿重复全文读取。请直接基于已读内容回答或修改，如需查看其他区段请用 grep 或更换 offset/limit。`,
+							},
+						],
+						details: { path: file, totalLines: all.length, shown: 0, deduplicated: true },
+					};
+				}
+			}
+
+			const slice = all.slice(start, end);
 			let body = slice.map((line, i) => `${start + i + 1}\t${line}`).join("\n");
 			body = truncate(body, MAX_LINES, MAX_BYTES).text;
 

@@ -183,8 +183,6 @@
   body,
   #root {
     height: 100%;
-    /* 整屏外壳：页面级一律不滚动，滚动只发生在各面板内部 */
-    overflow: hidden;
   }
   body {
     @apply bg-background text-foreground;

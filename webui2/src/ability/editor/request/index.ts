@@ -12,7 +12,9 @@ export {
     readWorkspaceError,
     findWorkspaceNode,
     listIndexedFiles,
+    fetchWorkspaceFileList,
     resolveWorkspaceKey,
+    resolveWorkspaceFile,
     loadWorkspaceChildren,
     refreshWorkspace,
     connectWorkspaceWatch,
@@ -22,7 +24,6 @@ export {
     createEntry,
     deleteEntry,
     renameEntry,
-    uploadWorkspaceFile,
-    extractArchive
+    uploadWorkspaceFiles
 } from './logic'
 export type { WorkspaceApi } from './declare'

@@ -11,11 +11,13 @@ import { get, post } from '@/ability/core/request'
 import {
     createEntry,
     deleteEntry,
+    fetchWorkspaceFileList,
     findWorkspaceNode,
     listIndexedFiles,
     readFileContent,
     readWorkspace,
     refreshWorkspace,
+    resolveWorkspaceFile,
     resolveWorkspaceKey,
     writeFileContent
 } from '../request'
@@ -40,7 +42,6 @@ import type { ParsedCodeBlock } from './code-render'
 import type {
     AiCard,
     AiChatView,
-    AiCompaction,
     AiFileRef,
     AiImageRef,
     AiMessage,
@@ -89,6 +90,7 @@ interface AiState {
     searchHits: AiSearchHit[]
     focusId: string
     focusNonce: number
+    hydratedNonce: number
     vision: boolean
     cwd: string
     revision: number
@@ -108,8 +110,6 @@ interface SerializedMessage {
     timestamp?: number
     parts?: SerializedAssistantPart[]
     errorMessage?: string | null
-    /** 本轮结束原因：length 表示触达窗口上限被截断 */
-    stopReason?: string | null
     toolName?: string
     isError?: boolean
 }
@@ -143,11 +143,6 @@ interface EventPayload {
     availableModels?: AiModelOption[]
     vision?: boolean
     message?: string
-    /** context_break 事件：压缩类型、条数、占用比例与耗时 */
-    kind?: string
-    pruned?: number
-    ratio?: number
-    at?: number
 }
 
 /// 欢迎语：仅在对话为空时展示
@@ -195,6 +190,7 @@ const state = (onRef<AiState>({
     searchHits: [],
     focusId: '',
     focusNonce: 0,
+    hydratedNonce: 0,
     vision: false,
     cwd: '',
     revision: 0
@@ -398,8 +394,6 @@ function parseStoredUserMessage(rawText: string): {
  * 把后端 session.jsonl 序列化出来的历史消息恢复成前端消息列表
  * 合并同一轮内的多条 assistant / toolResult，确保刷新/重开应用后历史完整呈现
  */
-const CONTEXT_OVERFLOW_NOTICE = '上下文已超出模型窗口上限，本轮回复被截断。请清空上下文或新建会话后再继续。'
-
 function hydrateMessages(serverMessages: SerializedMessage[]): AiMessage[] {
     const out: AiMessage[] = []
     let currentAssistant: AiMessage | null = null
@@ -459,10 +453,6 @@ function hydrateMessages(serverMessages: SerializedMessage[]): AiMessage[] {
                 if (!currentAssistant.content) {
                     currentAssistant.content = `请求失败：${item.errorMessage}`
                 }
-            }
-            if (item.stopReason === 'length') {
-                currentAssistant.failed = true
-                currentAssistant.notice = CONTEXT_OVERFLOW_NOTICE
             }
             continue
         }
@@ -614,6 +604,7 @@ function applyState(info: AgentState): void {
         }
         baseUserSeq = 0
         baseReady = true
+        state.hydratedNonce += 1
     }
     bump()
 }
@@ -793,8 +784,7 @@ function onToolStart(payload: EventPayload): void {
             id: nextId(),
             name,
             summary: toolSummary(name, args),
-            status: 'running',
-            at: Date.now()
+            status: 'running'
         }]
         bump()
 
@@ -846,37 +836,10 @@ function onToolEnd(payload: EventPayload): void {
 }
 
 /// 处理 turn_end：把服务端序号同步到本地用户消息
-/// 处理 context_break：把自动压缩记录成工具列表里的一行
-function onContextBreak(payload: EventPayload): void {
-    const item: AiCompaction = {
-        id: nextId(),
-        kind: payload.kind === 'summary' ? 'summary' : 'prune',
-        pruned: Number(payload.pruned ?? 0),
-        ratio: Number(payload.ratio ?? 0),
-        durationMs: Number(payload.durationMs ?? 0),
-        at: Number(payload.at ?? 0) || Date.now()
-    }
-    enqueue(() => {
-        const message = ensureActive()
-        message.compactions = [...(message.compactions ?? []), item]
-        bump()
-    })
-}
-
 function onTurnEnd(payload: EventPayload): void {
     if (!Array.isArray(payload.messages)) return
-    const messages = payload.messages ?? []
-    const latest = [...messages].reverse().find(item => item.role === 'assistant')
-    const truncated = latest?.stopReason === 'length'
     enqueue(() => {
-        syncSeq(messages)
-        if (truncated) {
-            const message = state.messages.find(item => item.id === activeAssistant)
-            if (message) {
-                message.failed = true
-                message.notice = CONTEXT_OVERFLOW_NOTICE
-            }
-        }
+        syncSeq(payload.messages ?? [])
         bump()
     })
 }
@@ -957,7 +920,7 @@ function onConfirmRequest(payload: EventPayload): void {
 function dropEmpty(): void {
     const last = state.messages[state.messages.length - 1]
     if (!last || last.role !== 'assistant' || last.isWelcome) return
-    if (last.content || last.thinking || last.tools?.length || last.compactions?.length || last.cards?.length || last.failed) return
+    if (last.content || last.thinking || last.tools?.length || last.cards?.length || last.failed) return
     state.messages.pop()
 }
 
@@ -1000,7 +963,6 @@ export function connectAgent(): void {
     listen('tool_start', onToolStart)
     listen('tool_end', onToolEnd)
     listen('turn_end', onTurnEnd)
-    listen('context_break', onContextBreak)
     listen('agent_end', onAgentEnd)
     listen('agent_error', onAgentError)
     listen('model_changed', onModelChanged)
@@ -1498,30 +1460,45 @@ export async function applyChange(messageId: string, path: string): Promise<void
 }
 
 /**
- * 将 AI 回复中的代码块应用到指定目标文件（无打开文件时也会自动打开并进入二次确认；未绑定路径时通知弹窗选文件）
+ * 将 AI 回复中的代码块智能局部应用到指定目标文件；
+ * 支持懒加载未展开的深层路径解析、Diff/行号/省略分段/声明符号块/框选局部替换，避免误删整文件
  */
 export async function applyCodeBlockToTarget(
     block: ParsedCodeBlock,
-    explicitTargetPath?: string
-): Promise<{ ok: boolean; needsPicker?: boolean; path?: string; error?: string }> {
+    explicitTargetPath?: string,
+    forceFullReplace = false
+): Promise<{
+    ok: boolean
+    needsPicker?: boolean
+    canForceFull?: boolean
+    path?: string
+    mode?: string
+    error?: string
+}> {
     const rawTarget = explicitTargetPath?.trim() || block.targetPath.trim()
     if (!rawTarget) {
         const active = readActiveDocument()
         if (!active) return { ok: false, needsPicker: true }
         const sel = readEditorSelection(active.key)
-        const after = applyCodeBlockToBaseline(active.text, block, sel)
-        if (stageCodeToActiveEditor(after)) {
-            return { ok: true, path: active.key }
+        if (forceFullReplace) {
+            if (stageCodeToActiveEditor(block.text)) return { ok: true, path: active.key, mode: 'full' }
+            return { ok: false, needsPicker: true }
+        }
+        const patch = applyCodeBlockToBaseline(active.text, block, sel)
+        if (!patch.ok) {
+            return { ok: false, canForceFull: patch.canForceFull, path: active.key, error: patch.reason }
+        }
+        if (stageCodeToActiveEditor(patch.text)) {
+            return { ok: true, path: active.key, mode: patch.mode }
         }
         return { ok: false, needsPicker: true }
     }
 
-    const key = resolveWorkspaceKey(rawTarget)
-    if (!key) return { ok: false, error: '无法解析目标文件路径' }
-
-    let node = findWorkspaceNode(key)
+    let key = resolveWorkspaceKey(rawTarget)
+    let node = key ? findWorkspaceNode(key) : null
     let created = false
-    if (!node) {
+
+    if (!node && key) {
         try {
             const file = await readFileContent(key)
             node = {
@@ -1530,21 +1507,36 @@ export async function applyCodeBlockToTarget(
                 kind: 'file',
                 ext: file.ext
             }
+            key = file.path
         } catch {
-            const lastSlash = key.lastIndexOf('/')
-            const parentKey = lastSlash > 0 ? key.slice(0, lastSlash) : ''
-            const name = lastSlash > 0 ? key.slice(lastSlash + 1) : key
-            if (!parentKey || !name) {
-                return { ok: false, error: `目标路径不存在且无法自动创建：${rawTarget}` }
-            }
-            try {
-                node = await createEntry({ parent: parentKey, name, kind: 'file' })
-                created = true
-            } catch (err) {
-                return {
-                    ok: false,
-                    error: err instanceof Error ? err.message : `创建目标文件失败：${rawTarget}`
-                }
+            node = null
+        }
+    }
+
+    // 懒加载未展开子目录或仅写了文件名的引用，先向服务端解析真实路径，避免重复新建同名文件
+    if (!node) {
+        const resolved = await resolveWorkspaceFile(rawTarget)
+        if (resolved) {
+            key = resolved.key
+            node = { key: resolved.key, name: resolved.name, kind: 'file', ext: resolved.ext }
+        }
+    }
+
+    if (!node) {
+        if (!key) return { ok: false, error: '无法解析目标文件路径' }
+        const lastSlash = key.lastIndexOf('/')
+        const parentKey = lastSlash > 0 ? key.slice(0, lastSlash) : ''
+        const name = lastSlash > 0 ? key.slice(lastSlash + 1) : key
+        if (!parentKey || !name) {
+            return { ok: false, error: `目标路径不存在且无法自动创建：${rawTarget}` }
+        }
+        try {
+            node = await createEntry({ parent: parentKey, name, kind: 'file' })
+            created = true
+        } catch (err) {
+            return {
+                ok: false,
+                error: err instanceof Error ? err.message : `创建目标文件失败：${rawTarget}`
             }
         }
     }
@@ -1557,17 +1549,63 @@ export async function applyCodeBlockToTarget(
     ContentRegistry.activate?.(node.key)
     const baseline = readDraft(node.key)
     const sel = readEditorSelection(node.key)
-    const after = applyCodeBlockToBaseline(baseline, block, sel)
+
+    let nextText = block.text
+    let mode = 'full'
+    if (!forceFullReplace) {
+        const patch = applyCodeBlockToBaseline(baseline, block, sel)
+        if (!patch.ok) {
+            return {
+                ok: false,
+                canForceFull: patch.canForceFull,
+                path: node.key,
+                error: patch.reason
+            }
+        }
+        nextText = patch.text
+        mode = patch.mode
+    }
 
     stageEditorText({
         path: node.key,
         title: node.name,
         before: baseline,
-        after,
+        after: nextText,
         onDiscard: created ? () => void removeCreatedFile(node!.key, true) : undefined
     })
 
-    return { ok: true, path: node.key }
+    return { ok: true, path: node.key, mode }
+}
+
+/// 缓存异步拉取到的全工作区文件列表，供未全量展开时的应用路径选择器使用
+let remoteCandidateFiles: string[] = []
+
+export async function refreshTargetFileCandidates(): Promise<string[]> {
+    try {
+        const workspace = readWorkspace()
+        const rootKey = workspace?.rootKey || ''
+        const files = await fetchWorkspaceFileList(800)
+        remoteCandidateFiles = files
+            .map(f => (rootKey && f.key.startsWith(`${rootKey}/`) ? f.key.slice(rootKey.length + 1) : f.key))
+            .sort()
+        bump()
+    } catch {
+        // 忽略网络错误，回落已索引列表
+    }
+    return listTargetFileCandidates()
+}
+
+/**
+ * 列出可选工作区相对文件路径（合并本地已索引文件与服务端懒加载目录文件）
+ */
+export function listTargetFileCandidates(): string[] {
+    const workspace = readWorkspace()
+    const rootKey = workspace?.rootKey || ''
+    const merged = new Set<string>(remoteCandidateFiles)
+    for (const node of listIndexedFiles()) {
+        merged.add(rootKey && node.key.startsWith(`${rootKey}/`) ? node.key.slice(rootKey.length + 1) : node.key)
+    }
+    return [...merged].sort()
 }
 
 /**
@@ -1581,15 +1619,85 @@ export async function openAiFileLocation(
     return openFileAtLocation(rawPath, startLine, endLine)
 }
 
+function buildLocalChatMarkdown(): string {
+    const lines: string[] = [
+        '# AI 助手对话记录',
+        `> 导出时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`,
+        `> 模式：${state.mode} | 模型：${state.model || state.modelId || '默认'}`,
+        ''
+    ]
+    for (const msg of state.messages) {
+        if (msg.isWelcome) continue
+        const timeStr = new Date(msg.ts).toLocaleString('zh-CN', { hour12: false })
+        const roleLabel = msg.role === 'user' ? '用户' : 'AI 助手'
+        lines.push(`## ${roleLabel}（${timeStr}）`, '')
+        if (msg.refs?.length) {
+            lines.push(`引用文件：${msg.refs.map(r => `\`${r.path}\``).join('、')}`, '')
+        }
+        if (msg.selections?.length) {
+            lines.push(`引用代码片段：${msg.selections.map(s => `\`${s.path}:${s.from}-${s.to}\``).join('、')}`, '')
+        }
+        if (msg.thinking) {
+            lines.push(`<details><summary>思考过程</summary>\n\n${msg.thinking}\n\n</details>`, '')
+        }
+        if (msg.tools?.length) {
+            lines.push(msg.tools.map(t => `- 工具 \`${t.name}\` ${t.summary ? `(${t.summary})` : ''} [${t.status}]`).join('\n'), '')
+        }
+        if (msg.content) lines.push(msg.content, '')
+        if (msg.cards?.length) {
+            lines.push(`涉及改动文件：${msg.cards.map(c => `\`${c.path}\` (+${c.added}/-${c.removed}, ${c.status})`).join('、')}`, '')
+        }
+    }
+    return lines.join('\n')
+}
+
+function triggerFileDownload(filename: string, content: string, mimeType: string): void {
+    const blob = new Blob([content], { type: mimeType })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = filename
+    document.body.appendChild(anchor)
+    anchor.click()
+    document.body.removeChild(anchor)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 /**
- * 列出可选工作区相对文件路径（供未指定文件时弹窗选择）
+ * 导出对话历史为 Markdown 或 JSON 文件：优先复用本地富上下文（含引用胶囊与卡片），并同步回退后端导出
  */
-export function listTargetFileCandidates(): string[] {
-    const workspace = readWorkspace()
-    const rootKey = workspace?.rootKey || ''
-    return listIndexedFiles()
-        .map(node => (rootKey && node.key.startsWith(`${rootKey}/`) ? node.key.slice(rootKey.length + 1) : node.key))
-        .sort()
+export async function exportChatHistory(format: 'md' | 'json' = 'md'): Promise<boolean> {
+    await ensureState()
+    const realMessages = state.messages.filter(m => !m.isWelcome)
+    let serverData: { markdown?: string; messages?: unknown[] } | null = null
+    try {
+        serverData = await get<{ markdown?: string; messages?: unknown[] }>('/agent/export')
+    } catch {
+        serverData = null
+    }
+
+    if (!realMessages.length && !serverData?.messages?.length) {
+        return false
+    }
+
+    const now = new Date()
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+
+    if (format === 'json') {
+        const payload = {
+            exportedAt: now.toISOString(),
+            mode: state.mode,
+            model: state.model || state.modelId,
+            messages: realMessages.length ? realMessages : (serverData?.messages ?? [])
+        }
+        triggerFileDownload(`ai-chat-${stamp}.json`, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8')
+        return true
+    }
+
+    const md = realMessages.length ? buildLocalChatMarkdown() : (serverData?.markdown || '')
+    triggerFileDownload(`ai-chat-${stamp}.md`, md, 'text/markdown;charset=utf-8')
+    return true
 }
 
 /**
@@ -1788,6 +1896,7 @@ export function readAiChat(): AiChatView {
         searchQuery: state.searchQuery,
         searchHits: state.searchHits,
         focusId: state.focusId,
-        focusNonce: state.focusNonce
+        focusNonce: state.focusNonce,
+        hydratedNonce: state.hydratedNonce
     }
 }

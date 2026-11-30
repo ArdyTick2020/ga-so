@@ -23,7 +23,6 @@ export class TopbarTemplete {
             <header className="top-bar">
                 <div className="top-bar__main">
                     {this.proxyData.slots().map(slot => this.slotNode(slot))}
-                    {this.badgeRender()}
                 </div>
                 {caption ? this.chromeRender(caption) : null}
             </header>
@@ -68,34 +67,6 @@ export class TopbarTemplete {
             default:
                 return <span />
         }
-    }
-
-    /**
-     * 渲染最右侧的平台标识：铁路图标 + 平台名称
-     * @returns 平台标识节点
-     * @private
-     */
-    private badgeRender(): ReactElement {
-        return (
-            <div className="top-bar__badge" title="中国铁路专用开发平台">
-                <svg
-                    className="top-bar__badge-icon"
-                    viewBox="0 0 1024 1024"
-                    xmlns="http://www.w3.org/2000/svg"
-                    aria-hidden="true"
-                >
-                    <path
-                        d="M607.51191 58.026667v-10.24a47.786667 47.786667 0 0 0-47.786666-47.786667h-95.573334a47.786667 47.786667 0 0 0-47.786666 47.786667v10.24a443.733333 443.733333 0 0 0-122.88 819.677866l70.621866-78.506666a341.333333 341.333333 0 1 1 295.765334 0l70.690133 78.506666A443.733333 443.733333 0 0 0 607.51191 58.026667z"
-                        fill="#DE2810"
-                    />
-                    <path
-                        d="M600.685244 914.056533c-31.163733-7.611733-54.613333-40.686933-54.613334-80.384V655.36a23.893333 23.893333 0 0 1 20.48-23.381333l98.986667-14.165334v-139.946666a68.266667 68.266667 0 0 0-68.266667-68.266667h-170.666666a68.266667 68.266667 0 0 0-68.266667 68.266667v139.946666l98.986667 14.165334a23.893333 23.893333 0 0 1 20.48 23.381333v178.312533c0 39.697067-23.4496 72.772267-54.613334 80.384l-218.453333 52.5312V1024h614.4v-57.412267z"
-                        fill="#DE2810"
-                    />
-                </svg>
-                <span>Ropos 中国铁路专版v1.0.0</span>
-            </div>
-        )
     }
 
     /**

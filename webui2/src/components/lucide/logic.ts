@@ -7,7 +7,6 @@
 
 import {
     AlertCircle,
-    Archive,
     ArrowUp,
     Bell,
     Brain,
@@ -24,7 +23,6 @@ import {
     Ellipsis,
     Eye,
     File,
-    FileArchive,
     FileDiff,
     FileImage,
     FilePlus,
@@ -33,7 +31,6 @@ import {
     FolderOpen,
     FolderPlus,
     FolderTree,
-    FolderUp,
     ImagePlus,
     ShieldQuestion,
     Wrench,
@@ -60,7 +57,6 @@ import {
     Terminal,
     Trash2,
     Undo2,
-    Upload,
     X
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -77,7 +73,6 @@ const FALLBACK_ICON = LayoutGrid
 /// 字符串图标名作为契约，在这里映射到 Lucide 图标
 const ICONS: Record<string, LucideIcon> = {
     Settings,
-    Archive,
     ChevronDown,
     ChevronUp,
     ChevronRight,
@@ -91,15 +86,12 @@ const ICONS: Record<string, LucideIcon> = {
     RotateCcw,
     X,
     File,
-    FileArchive,
     FilePlus,
     FileText,
     FileDiff,
     FileImage,
     FolderPlus,
     FolderTree,
-    FolderUp,
-    Upload,
     Circle,
     Square,
     Minus,
