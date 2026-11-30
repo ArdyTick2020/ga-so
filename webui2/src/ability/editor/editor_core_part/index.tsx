@@ -7,7 +7,7 @@
 
 import { ContentRegistry } from '@/workbench/content'
 import type { ExplorerFacade } from '@/ability/core/explorer'
-import { findWorkspaceNode, readFileContent, resolveWorkspaceKey } from '../request'
+import { findWorkspaceNode, readFileContent, resolveWorkspaceFile, resolveWorkspaceKey } from '../request'
 import { CodeEditor } from './templete'
 import { ReviewBar } from './review-bar'
 import {
@@ -68,18 +68,24 @@ export async function openFileAtLocation(
     endLine?: number
 ): Promise<boolean> {
     const key = resolveWorkspaceKey(rawPath)
-    if (!key) return false
-    let node = findWorkspaceNode(key)
-    if (!node) {
+    let node = key ? findWorkspaceNode(key) : null
+    if (!node && key) {
         try {
             const file = await readFileContent(key)
             const name = file.path.split('/').pop() || file.path
             node = { key: file.path, name, kind: 'file', ext: file.ext }
         } catch {
-            return false
+            node = null
         }
     }
-    if (node.kind !== 'file') return false
+    if (!node) {
+        // 懒加载未展开深层目录或裸文件名/后缀路径时，向后端工作区索引解析真实路径
+        const resolved = await resolveWorkspaceFile(rawPath)
+        if (resolved) {
+            node = { key: resolved.key, name: resolved.name, kind: 'file', ext: resolved.ext }
+        }
+    }
+    if (!node || node.kind !== 'file') return false
     await openEditorFile(node)
     ContentRegistry.activate?.(node.key)
     if (startLine && startLine >= 1) {

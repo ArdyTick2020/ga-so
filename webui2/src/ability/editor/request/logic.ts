@@ -6,7 +6,7 @@
  *---------------------------------------------*/
 
 import { onRef } from '@/utils'
-import { del, get, patch, post, put } from '@/ability/core/request'
+import { del, get, http, patch, post, put } from '@/ability/core/request'
 import type { RequestFacade } from '@/ability/core/request'
 import type { WorkspaceApi } from './declare'
 
@@ -23,6 +23,10 @@ let nodeIndex = new Map<string, WorkspaceApi.Node>()
 
 /// 正在加载的子目录请求：按目录 key 去重，防止并发重复请求
 const pendingChildren = new Map<string, Promise<WorkspaceApi.Node[]>>()
+
+/// 按路径/名称解析过的深层文件缓存（避免重复请求 /workspace/resolve）
+const resolvedFileCache = new Map<string, WorkspaceApi.ResolvedFile>()
+let cachedWorkspaceFiles: WorkspaceApi.ResolvedFile[] | null = null
 
 /// 是否正在全量拉取
 let loading = false
@@ -164,6 +168,61 @@ export function listIndexedFiles(): WorkspaceApi.Node[] {
 }
 
 /**
+ * 向服务端拉取工作区完整文件清单（包含懒加载尚未展开的深层目录）
+ */
+export async function fetchWorkspaceFileList(limit = 500): Promise<WorkspaceApi.ResolvedFile[]> {
+    if (cachedWorkspaceFiles) return cachedWorkspaceFiles
+    const files = await get<WorkspaceApi.ResolvedFile[]>('/workspace/files', {
+        params: { limit }
+    })
+    cachedWorkspaceFiles = files
+    return files
+}
+
+/**
+ * 按路径、后缀或文件名解析真实工作区文件（穿透未展开的懒加载子目录）
+ */
+export async function resolveWorkspaceFile(rawPath: string): Promise<WorkspaceApi.ResolvedFile | null> {
+    const clean = rawPath.trim().replace(/\\/g, '/').replace(/^`+|`+$/g, '').replace(/^\.\//, '')
+    if (!clean) return null
+
+    const quickKey = resolveWorkspaceKey(clean)
+    const indexed = quickKey ? nodeIndex.get(quickKey) : null
+    if (indexed && indexed.kind === 'file') {
+        return { key: indexed.key, name: indexed.name, ext: indexed.ext ?? '' }
+    }
+
+    const cached = resolvedFileCache.get(clean)
+    if (cached) return cached
+
+    // 先直接尝试按相对路径读（O(1)），未命中再请求服务端深层检索
+    if (quickKey) {
+        try {
+            const direct = await get<WorkspaceApi.FileContent>('/file', { params: { path: quickKey } })
+            const found: WorkspaceApi.ResolvedFile = {
+                key: direct.path,
+                name: direct.path.split('/').pop() || direct.path,
+                ext: direct.ext
+            }
+            resolvedFileCache.set(clean, found)
+            return found
+        } catch {
+            // 未命中直接路径，继续深层扫描解析
+        }
+    }
+
+    try {
+        const resolved = await get<WorkspaceApi.ResolvedFile>('/workspace/resolve', {
+            params: { path: clean }
+        })
+        resolvedFileCache.set(clean, resolved)
+        return resolved
+    } catch {
+        return null
+    }
+}
+
+/**
  * 把路径文本解析为工作区已知或合理的节点 key：
  * 支持相对路径（如 src/app.ts）、带工作区根前缀、或已加载节点中的唯一/首匹配文件名
  */
@@ -253,6 +312,8 @@ export async function refreshWorkspace(depth = 2): Promise<void> {
         mergePreservedSubtrees(next.tree, prevMap)
         workspace = next
         error = ''
+        resolvedFileCache.clear()
+        cachedWorkspaceFiles = null
         rebuildIndex()
     } catch (cause) {
         error = cause instanceof Error ? cause.message : '读取工作区失败'
@@ -270,6 +331,8 @@ export async function refreshWorkspace(depth = 2): Promise<void> {
  * 处理后端 WebSocket 推送的磁盘变动事件：只刷新受影响目录，不重拉整棵大树
  */
 async function handleWatchEvent(event: WorkspaceApi.WorkspaceChangeEvent): Promise<void> {
+    resolvedFileCache.clear()
+    cachedWorkspaceFiles = null
     changeHandlers.forEach(handler => handler(event))
 
     if (!workspace || event.fullRefresh) {
@@ -432,4 +495,126 @@ export async function renameEntry(input: WorkspaceApi.RenameInput): Promise<void
     } else {
         await refreshWorkspace()
     }
+}
+
+function sleep(ms: number): Promise<void> {
+    return new Promise(resolve => window.setTimeout(resolve, ms))
+}
+
+/**
+ * 上传文件或压缩包到工作区指定目录：
+ * - 普通文件直传落盘并局部刷新目标目录；
+ * - 压缩包（.zip/.tar/.tar.gz/.tgz）上传后实时轮询解压任务状态直到 done / error，
+ *   确保全程展示进度并在完成/出错后立即退出解压状态并刷新目录树。
+ */
+export async function uploadWorkspaceFiles(
+    dirKey: string,
+    files: File[],
+    extractArchives = true,
+    onProgress?: (progress: WorkspaceApi.UploadProgress) => void
+): Promise<{ uploaded: number; extractedFiles: number; errors: string[] }> {
+    const targetDir = dirKey || workspace?.rootKey || ''
+    let uploaded = 0
+    let extractedFiles = 0
+    const errors: string[] = []
+
+    for (const file of files) {
+        try {
+            onProgress?.({
+                phase: 'uploading',
+                fileName: file.name,
+                percent: 0
+            })
+
+            const response = await http.post<WorkspaceApi.UploadResult>('/workspace/upload', file, {
+                headers: { 'Content-Type': 'application/octet-stream' },
+                params: {
+                    dir: targetDir,
+                    name: file.name,
+                    extract: extractArchives ? '1' : '0'
+                },
+                timeout: 300_000,
+                onUploadProgress: (evt) => {
+                    const total = evt.total || file.size || 1
+                    const pct = Math.min(99, Math.max(1, Math.round((evt.loaded / total) * 100)))
+                    onProgress?.({
+                        phase: 'uploading',
+                        fileName: file.name,
+                        percent: pct
+                    })
+                }
+            })
+
+            const result = response.data
+            if (result.kind === 'archive' && result.taskId) {
+                const deadline = Date.now() + 5 * 60_000
+                let settled = false
+                while (!settled) {
+                    if (Date.now() > deadline) {
+                        throw new Error(`解压 ${file.name} 超时`)
+                    }
+                    const status = await get<WorkspaceApi.ArchiveTaskState>('/workspace/upload/status', {
+                        params: { id: result.taskId }
+                    })
+                    if (status.status === 'extracting') {
+                        onProgress?.({
+                            phase: 'extracting',
+                            fileName: file.name,
+                            percent: status.percent,
+                            extractedEntries: status.extractedEntries,
+                            totalEntries: status.totalEntries,
+                            currentEntry: status.currentEntry
+                        })
+                        await sleep(160)
+                        continue
+                    }
+                    if (status.status === 'error') {
+                        throw new Error(status.error || `解压 ${file.name} 失败`)
+                    }
+                    // 终态 done：先刷新工作区目录树再退出解压态
+                    extractedFiles += status.createdFiles
+                    uploaded += 1
+                    settled = true
+                    if (targetDir && nodeIndex.get(targetDir)?.loaded) {
+                        await loadWorkspaceChildren(targetDir, true)
+                    } else {
+                        await refreshWorkspace()
+                    }
+                    onProgress?.({
+                        phase: 'done',
+                        fileName: file.name,
+                        percent: 100,
+                        extractedEntries: status.totalEntries,
+                        totalEntries: status.totalEntries,
+                        createdFiles: status.createdFiles
+                    })
+                }
+            } else {
+                uploaded += 1
+                if (targetDir && nodeIndex.get(targetDir)?.loaded) {
+                    await loadWorkspaceChildren(targetDir, true)
+                } else {
+                    await refreshWorkspace()
+                }
+                onProgress?.({
+                    phase: 'done',
+                    fileName: file.name,
+                    percent: 100
+                })
+            }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : `上传 ${file.name} 失败`
+            errors.push(msg)
+            onProgress?.({
+                phase: 'error',
+                fileName: file.name,
+                percent: 0,
+                error: msg
+            })
+        }
+    }
+
+    resolvedFileCache.clear()
+    cachedWorkspaceFiles = null
+    return { uploaded, extractedFiles, errors }
 }

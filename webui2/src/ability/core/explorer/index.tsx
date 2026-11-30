@@ -26,6 +26,7 @@ import type {
     ExplorerProps,
     ExplorerProxyData,
     ExplorerScope,
+    ExplorerUploadState,
     ExplorerView
 } from './declare'
 import './style.css'
@@ -66,7 +67,8 @@ export function Explorer({
     onOpen,
     onNavigate,
     onContextMenu,
-    onLoadChildren
+    onLoadChildren,
+    onUploadFiles
 }: ExplorerProps = {}) {
     /// 根目录 key：作为初始路径与历史起点
     const rootKey = roots[0]?.key ?? ''
@@ -84,6 +86,31 @@ export function Explorer({
     const [view, setView] = useState<ExplorerView>('grid')
     const [loadingKey, setLoadingKey] = useState('')
     const [displayLimit, setDisplayLimit] = useState(RENDER_CHUNK)
+    const [uploadState, setUploadState] = useState<ExplorerUploadState | null>(null)
+    const uploadTimerRef = useRef<number | null>(null)
+
+    useEffect(() => () => {
+        if (uploadTimerRef.current !== null) window.clearTimeout(uploadTimerRef.current)
+    }, [])
+
+    const handleUploadFiles = useCallback((files: File[]) => {
+        if (!onUploadFiles || !files.length) return
+        if (uploadTimerRef.current !== null) {
+            window.clearTimeout(uploadTimerRef.current)
+            uploadTimerRef.current = null
+        }
+        const targetDir = path || rootKey
+        void onUploadFiles(targetDir, files, next => {
+            setUploadState(next)
+        }).finally(() => {
+            // 兜底保证绝不残留 active=true 状态
+            setUploadState(prev => (prev?.active ? { ...prev, active: false, phase: prev.phase === 'extracting' ? 'done' : prev.phase } : prev))
+            uploadTimerRef.current = window.setTimeout(() => {
+                setUploadState(prev => (prev && !prev.active && prev.phase === 'done' ? null : prev))
+                uploadTimerRef.current = null
+            }, 3200)
+        })
+    }, [onUploadFiles, path, rootKey])
 
     const ensureLoaded = useCallback((key: string): void => {
         if (!key || !onLoadChildren) return
@@ -271,7 +298,11 @@ export function Explorer({
         toggleNav,
         selectItem,
         openItem,
-        openContextMenu
+        openContextMenu,
+        canUpload: Boolean(onUploadFiles),
+        uploadState,
+        uploadFiles: handleUploadFiles,
+        dismissUpload: () => setUploadState(null)
     }
 
     return <ExplorerTemplete proxyData={proxyData} />
@@ -282,7 +313,7 @@ export function Explorer({
  * @param props 确认回调：取消不触发
  * @returns antd Modal 节点
  */
-export function ExplorerDialog({ roots = [], onConfirm, onContextMenu, onLoadChildren }: ExplorerDialogProps = {}) {
+export function ExplorerDialog({ roots = [], onConfirm, onContextMenu, onLoadChildren, onUploadFiles }: ExplorerDialogProps = {}) {
     const open = useAutoRef(() => explorerFacade.isOpen())
     const scope = useAutoRef(() => explorerFacade.scope())
     /// 本次弹窗内最后一次选中 / 进入的节点：只有点「确定」才生效
@@ -341,6 +372,7 @@ export function ExplorerDialog({ roots = [], onConfirm, onContextMenu, onLoadChi
                     }}
                     onContextMenu={onContextMenu}
                     onLoadChildren={onLoadChildren}
+                    onUploadFiles={onUploadFiles}
                 />
             </div>
         </Modal>
@@ -357,6 +389,7 @@ export type {
     ExplorerProps,
     ExplorerProxyData,
     ExplorerScope,
+    ExplorerUploadState,
     ExplorerView
 } from './declare'
 export { explorerFacade, findNode } from './logic'

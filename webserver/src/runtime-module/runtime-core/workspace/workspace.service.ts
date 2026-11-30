@@ -11,6 +11,7 @@ import type {
 	FileContent,
 	NodeKind,
 	RenameBody,
+	ResolvedWorkspaceFile,
 	WorkspaceChildrenResponse,
 	WorkspaceNode,
 	WorkspaceTree,
@@ -102,6 +103,121 @@ export class WorkspaceService {
 			children: node.children ?? [],
 			loaded: true,
 		};
+	}
+
+	/**
+	 * 按路径、后缀或文件名解析未展开深层目录中的文件（解决懒加载树未缓存时点击文件跳转报 404 问题）
+	 */
+	async resolveFile(rawPath?: string): Promise<ResolvedWorkspaceFile> {
+		await this.ensureRoot();
+		const clean = String(rawPath ?? "")
+			.trim()
+			.replace(/\\/g, "/")
+			.replace(/^(\.\/)+/, "")
+			.replace(/^\/+/, "");
+		if (!clean) throw AppException.badRequest("文件路径不能为空");
+
+		// 1. 尝试直接作为根 key 或工作区相对路径命中（O(1)）
+		const directCandidates: string[] = [];
+		const bareRoot = this.rootKey.replace(/^\/+/, "");
+		if (clean.startsWith(`${bareRoot}/`)) {
+			directCandidates.push(clean.slice(bareRoot.length + 1));
+		} else {
+			directCandidates.push(clean);
+		}
+		for (const rel of directCandidates) {
+			try {
+				const abs = path.resolve(this.root, rel);
+				if (abs !== this.root && abs.startsWith(this.root + path.sep)) {
+					const st = await fs.stat(abs);
+					if (st.isFile()) {
+						const name = path.basename(abs);
+						return { key: this.toKey(abs), name, ext: this.extOf(name) };
+					}
+				}
+			} catch {
+				// 继续深度检索
+			}
+		}
+
+		// 2. 广度优先扫描工作区（跳过 IGNORED），优先精确路径后缀，再匹配文件名
+		const targetLower = clean.toLowerCase();
+		const suffixNeedle = `/${targetLower}`;
+		const baseNeedle = path.basename(targetLower);
+		let suffixMatch: ResolvedWorkspaceFile | null = null;
+		let baseMatch: ResolvedWorkspaceFile | null = null;
+
+		const queue: string[] = [this.root];
+		let visitedDirs = 0;
+		const MAX_SCAN_DIRS = 4000;
+
+		while (queue.length > 0 && visitedDirs < MAX_SCAN_DIRS) {
+			const dirAbs = queue.shift()!;
+			visitedDirs += 1;
+			let entries: Dirent[];
+			try {
+				entries = await fs.readdir(dirAbs, { withFileTypes: true });
+			} catch {
+				continue;
+			}
+			for (const entry of entries) {
+				if (IGNORED.has(entry.name) || entry.isSymbolicLink()) continue;
+				const childAbs = path.join(dirAbs, entry.name);
+				if (entry.isDirectory()) {
+					queue.push(childAbs);
+					continue;
+				}
+				if (!entry.isFile()) continue;
+
+				const relSlash = path.relative(this.root, childAbs).split(path.sep).join("/").toLowerCase();
+				if (relSlash === targetLower || `/${relSlash}`.endsWith(suffixNeedle)) {
+					const name = entry.name;
+					return { key: this.toKey(childAbs), name, ext: this.extOf(name) };
+				}
+				if (!suffixMatch && relSlash.endsWith(targetLower)) {
+					suffixMatch = { key: this.toKey(childAbs), name: entry.name, ext: this.extOf(entry.name) };
+				} else if (!baseMatch && entry.name.toLowerCase() === baseNeedle) {
+					baseMatch = { key: this.toKey(childAbs), name: entry.name, ext: this.extOf(entry.name) };
+				}
+			}
+		}
+
+		if (suffixMatch) return suffixMatch;
+		if (baseMatch) return baseMatch;
+		throw AppException.notFound(`未找到文件: ${clean}`);
+	}
+
+	/** 列出工作区内文件路径列表（供 AI 助手应用目标弹窗检索未展开的深层文件） */
+	async listFiles(limit = 500): Promise<ResolvedWorkspaceFile[]> {
+		await this.ensureRoot();
+		const safeLimit = Math.min(Math.max(Number(limit) || 500, 1), 2000);
+		const results: ResolvedWorkspaceFile[] = [];
+		const queue: string[] = [this.root];
+
+		while (queue.length > 0 && results.length < safeLimit) {
+			const dirAbs = queue.shift()!;
+			let entries: Dirent[];
+			try {
+				entries = await fs.readdir(dirAbs, { withFileTypes: true });
+			} catch {
+				continue;
+			}
+			for (const entry of entries) {
+				if (IGNORED.has(entry.name) || entry.isSymbolicLink()) continue;
+				const childAbs = path.join(dirAbs, entry.name);
+				if (entry.isDirectory()) {
+					queue.push(childAbs);
+				} else if (entry.isFile()) {
+					results.push({
+						key: this.toKey(childAbs),
+						name: entry.name,
+						ext: this.extOf(entry.name),
+					});
+					if (results.length >= safeLimit) break;
+				}
+			}
+		}
+		return results;
 	}
 
 	/** 读取文件内容：只允许普通文件 */

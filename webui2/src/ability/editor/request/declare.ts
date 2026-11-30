@@ -74,4 +74,47 @@ export namespace WorkspaceApi {
         path: string
         name: string
     }
+
+    /// 深层文件解析结果
+    export interface ResolvedFile {
+        key: string
+        name: string
+        ext: string
+    }
+
+    /// 上传接口返回
+    export interface UploadResult {
+        ok: true
+        kind: 'file' | 'archive'
+        key?: string
+        taskId?: string
+        fileName: string
+        targetDir: string
+    }
+
+    /// 压缩包后台解压实时状态
+    export interface ArchiveTaskState {
+        id: string
+        fileName: string
+        targetDir: string
+        status: 'extracting' | 'done' | 'error'
+        percent: number
+        extractedEntries: number
+        totalEntries: number
+        currentEntry: string
+        createdFiles: number
+        error?: string
+    }
+
+    /// 上传与解压统一进度回调负载
+    export interface UploadProgress {
+        phase: 'uploading' | 'extracting' | 'done' | 'error'
+        fileName: string
+        percent: number
+        extractedEntries?: number
+        totalEntries?: number
+        currentEntry?: string
+        createdFiles?: number
+        error?: string
+    }
 }

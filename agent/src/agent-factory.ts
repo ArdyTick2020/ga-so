@@ -11,7 +11,8 @@ import {
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { envApiKeyAuth } from "@earendil-works/pi-ai/auth/helpers";
 import { createCodingTools } from "./tools/index.ts";
-import { createCompactionTransform } from "./compaction.ts";
+import { createReadTool } from "./tools/read.ts";
+import { createCompactionTransform, type CompactionController } from "./compaction.ts";
 import { withRetry } from "./retry.ts";
 import { ReadCache } from "./cache.ts";
 import { TrustStore } from "./trust.ts";
@@ -55,6 +56,8 @@ export interface MiniPiRuntime {
 	tracker: PrefixTracker;
 	/** 本轮草稿区（临时推理/计划，不落持久日志） */
 	scratch: VolatileScratch;
+	/** 重置压缩摘要与读缓存切片（在清空/撤回会话后调用） */
+	resetCompaction: () => void;
 }
 
 function deepseekModel(id: string, name: string, maxTokens = 8192): Model<"openai-completions"> {
@@ -139,8 +142,10 @@ export async function buildAgent(opts: MiniPiOptions): Promise<MiniPiRuntime> {
 	// 重试包装
 	const streamFn = withRetry(rawStreamFn, { maxAttempts: 3, baseDelayMs: 500 });
 
-	// 2. 工具：四件套 + MCP，按模式过滤，再套信任闸门与超时
-	const baseTools = createCodingTools(opts.cwd, cache);
+	// 2. 工具：六件套 + MCP，按模式过滤，再套信任闸门与超时；读取工具开启上下文切片去重防循环
+	const baseTools = createCodingTools(opts.cwd, cache).map((tool) =>
+		tool.name === "read" ? createReadTool(opts.cwd, cache, { dedupInContext: true }) : tool,
+	);
 	const { tools: mcpTools, errors: mcpErrors } = await connectMcpServers(opts.mcpServers ?? []);
 	const allTools = filterToolsByMode<AgentTool<any>>([...baseTools, ...mcpTools], mode).map((tool) =>
 		wrapTool(tool, { cwd: opts.cwd, trust, confirm, defaultTimeoutMs: 60_000 }),
@@ -149,10 +154,12 @@ export async function buildAgent(opts: MiniPiOptions): Promise<MiniPiRuntime> {
 	const sandboxedTools = opts.sandboxRoot ? guardToolsSandbox(allTools, opts.sandboxRoot) : allTools;
 
 	// 3. 上下文压缩（getter 迟绑定：切模型后摘要与阈值读当前模型；onView 记账缓存断裂原因）
-	const compactionTransform = createCompactionTransform({
+	const compactionTransform: CompactionController = createCompactionTransform({
 		getModel: () => agent.state.model,
 		streamFn,
 		getContextWindow: () => agent.state.model.contextWindow ?? 65536,
+		cwd: opts.cwd,
+		onKeepTailFiles: (keptFiles) => cache.pruneInactiveSlices(keptFiles),
 		onView: (info) => {
 			const system = agent?.state.systemPrompt ?? "";
 			const tools = agent?.state.tools ?? [];
@@ -218,5 +225,22 @@ export async function buildAgent(opts: MiniPiOptions): Promise<MiniPiRuntime> {
 		}
 	});
 
-	return { agent, store, stats, trust, cache, mode, mcpErrors, models: modelsRegistry, providerId, ledger, tracker, scratch };
+	return {
+		agent,
+		store,
+		stats,
+		trust,
+		cache,
+		mode,
+		mcpErrors,
+		models: modelsRegistry,
+		providerId,
+		ledger,
+		tracker,
+		scratch,
+		resetCompaction: () => {
+			compactionTransform.reset?.();
+			cache.clearSlices();
+		},
+	};
 }

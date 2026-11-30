@@ -55,3 +55,11 @@ export interface RenameBody {
 	path?: string;
 	name?: string;
 }
+
+/** 路径索引解析结果 */
+export interface ResolvedWorkspaceFile {
+	key: string;
+	name: string;
+	ext: string;
+}
+

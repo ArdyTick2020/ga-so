@@ -37,6 +37,8 @@ export interface MiniPiRuntime {
     tracker: PrefixTracker;
     /** 本轮草稿区（临时推理/计划，不落持久日志） */
     scratch: VolatileScratch;
+    /** 重置压缩摘要与读缓存切片（在清空/撤回会话后调用） */
+    resetCompaction: () => void;
 }
 /** 组装完整运行时：模型 + 四工具 + MCP + 缓存 + 信任闸门 + 超时 + 重试 + 压缩 + 持久化钩子 */
 export declare function buildAgent(opts: MiniPiOptions): Promise<MiniPiRuntime>;

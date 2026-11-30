@@ -5,7 +5,8 @@
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
-import { Fragment, useEffect, useRef } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import { Progress } from 'antd'
 import { Lucide } from '@/components/lucide'
 import type { ExplorerProxyData } from './declare'
 
@@ -13,14 +14,16 @@ import type { ExplorerProxyData } from './declare'
 const INDENT = 'var(--wb-space-lg)'
 
 /**
- * 资源管理器模板：导航负责进入目录，内容区负责选中与打开
+ * 资源管理器模板：导航负责进入目录，内容区负责选中与打开，支持上传文件与带进度解压压缩包
  * @param props 渲染素材
  * @returns 资源管理器节点
  */
 export function ExplorerTemplete({ proxyData }: { proxyData: ExplorerProxyData }) {
-    const { view, crumbs, navRows, items, totalCount, hasMore, loading } = proxyData
+    const { view, crumbs, navRows, items, totalCount, hasMore, loading, uploadState, canUpload } = proxyData
     const sentinelRef = useRef<HTMLDivElement>(null)
     const contentRef = useRef<HTMLElement>(null)
+    const fileInputRef = useRef<HTMLInputElement>(null)
+    const [dragOver, setDragOver] = useState(false)
 
     useEffect(() => {
         if (!hasMore) return
@@ -113,7 +116,76 @@ export function ExplorerTemplete({ proxyData }: { proxyData: ExplorerProxyData }
                     <Lucide icon={view === 'grid' ? 'LayoutGrid' : 'List'} />
                     <span>{view === 'grid' ? '大图标' : '列表'}</span>
                 </button>
+                {canUpload ? (
+                    <>
+                        <button
+                            type="button"
+                            className="explorer__cmd"
+                            title="上传文件或压缩包（.zip / .tar.gz / .tgz 将自动解压到当前目录）"
+                            disabled={Boolean(uploadState?.active)}
+                            onClick={() => fileInputRef.current?.click()}
+                        >
+                            <Lucide
+                                icon={uploadState?.active ? 'Loader2' : 'Upload'}
+                                className={uploadState?.active ? 'explorer-spin' : undefined}
+                            />
+                            <span>{uploadState?.active ? (uploadState.phase === 'extracting' ? '正在解压…' : '正在上传…') : '上传文件 / 压缩包'}</span>
+                        </button>
+                        <input
+                            ref={fileInputRef}
+                            type="file"
+                            multiple
+                            hidden
+                            onChange={event => {
+                                const list = event.target.files ? Array.from(event.target.files) : []
+                                if (list.length) proxyData.uploadFiles?.(list)
+                                event.target.value = ''
+                            }}
+                        />
+                    </>
+                ) : null}
             </div>
+
+            {uploadState ? (
+                <div className={`explorer__upload explorer__upload--${uploadState.phase}`}>
+                    <div className="explorer__upload-info">
+                        <span className="explorer__upload-title">
+                            {uploadState.phase === 'uploading' && `正在上传 ${uploadState.fileName} (${uploadState.percent}%)`}
+                            {uploadState.phase === 'extracting' && (
+                                `正在解压 ${uploadState.fileName}：${uploadState.percent}%`
+                                + (uploadState.totalEntries
+                                    ? `（${uploadState.extractedEntries ?? 0} / ${uploadState.totalEntries}）`
+                                    : '')
+                            )}
+                            {uploadState.phase === 'done' && (uploadState.message || `${uploadState.fileName} 处理完成`)}
+                            {uploadState.phase === 'error' && (uploadState.message || `${uploadState.fileName} 处理失败`)}
+                        </span>
+                        {uploadState.phase === 'extracting' && uploadState.currentEntry ? (
+                            <span className="explorer__upload-entry wb-text-ellipsis" title={uploadState.currentEntry}>
+                                {uploadState.currentEntry}
+                            </span>
+                        ) : null}
+                        {!uploadState.active ? (
+                            <button
+                                type="button"
+                                className="explorer__upload-close"
+                                onClick={proxyData.dismissUpload}
+                                aria-label="关闭上传提示"
+                            >
+                                <Lucide icon="X" />
+                            </button>
+                        ) : null}
+                    </div>
+                    {uploadState.active ? (
+                        <Progress
+                            percent={uploadState.percent}
+                            size="small"
+                            showInfo={false}
+                            status="active"
+                        />
+                    ) : null}
+                </div>
+            ) : null}
 
             <div className="explorer__body">
                 <nav className="explorer__nav wb-scrollbar" role="tree" aria-label="文件夹">
@@ -169,13 +241,29 @@ export function ExplorerTemplete({ proxyData }: { proxyData: ExplorerProxyData }
 
                 <section
                     ref={contentRef}
-                    className={
-                        view === 'grid'
-                            ? 'explorer__content explorer__content--grid wb-scrollbar'
-                            : 'explorer__content explorer__content--list wb-scrollbar'
-                    }
+                    className={[
+                        'explorer__content',
+                        view === 'grid' ? 'explorer__content--grid' : 'explorer__content--list',
+                        dragOver ? 'explorer__content--drag' : '',
+                        'wb-scrollbar'
+                    ].filter(Boolean).join(' ')}
                     role="listbox"
                     aria-label="文件夹内容"
+                    onDragOver={event => {
+                        if (!canUpload || !event.dataTransfer.types.includes('Files')) return
+                        event.preventDefault()
+                        setDragOver(true)
+                    }}
+                    onDragLeave={() => setDragOver(false)}
+                    onDrop={event => {
+                        setDragOver(false)
+                        if (!canUpload) return
+                        const list = Array.from(event.dataTransfer.files)
+                        if (list.length) {
+                            event.preventDefault()
+                            proxyData.uploadFiles?.(list)
+                        }
+                    }}
                     onContextMenu={event => {
                         if (!proxyData.openContextMenu) return
                         event.preventDefault()

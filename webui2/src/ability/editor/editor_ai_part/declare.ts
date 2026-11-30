@@ -156,4 +156,5 @@ export interface AiChatView {
     searchHits: AiSearchHit[]
     focusId: string
     focusNonce: number
+    hydratedNonce: number
 }

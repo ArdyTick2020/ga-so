@@ -83,18 +83,33 @@ export class SessionStore {
 
 	/** 导出为 Markdown 文本 */
 	exportMarkdown(messages: AgentMessage[]): string {
-		const lines: string[] = ["# 会话导出", ""];
+		const lines: string[] = [
+			"# 对话历史导出",
+			`> 导出时间：${new Date().toLocaleString("zh-CN", { hour12: false })}`,
+			"",
+		];
 		for (const m of messages) {
 			if (m.role === "system") continue;
+			const ts = typeof (m as any).timestamp === "number"
+				? new Date((m as any).timestamp).toLocaleString("zh-CN", { hour12: false })
+				: "";
+			const timeSuffix = ts ? `（${ts}）` : "";
 			if (m.role === "user") {
-				lines.push(`## 用户\n${textOf(m)}`, "");
+				lines.push(`## 用户${timeSuffix}\n\n${textOf(m)}`, "");
 			} else if (m.role === "assistant") {
+				const parts: string[] = [];
 				for (const b of m.content ?? []) {
-					if (b.type === "text" && b.text.trim()) lines.push(`## 助手\n${b.text}`, "");
-					else if (b.type === "toolCall") lines.push(`> 调用工具 \`${b.name}\`：\`${JSON.stringify(b.arguments)}\``, "");
+					if (b.type === "thinking" && (b as any).thinking?.trim()) {
+						parts.push(`<details><summary>思考过程</summary>\n\n${(b as any).thinking}\n\n</details>`);
+					} else if (b.type === "text" && b.text.trim()) {
+						parts.push(b.text);
+					} else if (b.type === "toolCall") {
+						parts.push(`> 调用工具 \`${b.name}\`：\`${JSON.stringify(b.arguments)}\``);
+					}
 				}
+				if (parts.length) lines.push(`## 助手${timeSuffix}\n\n${parts.join("\n\n")}`, "");
 			} else if (m.role === "toolResult") {
-				lines.push(`> 工具结果 ${(m as any).toolName ?? ""}${(m as any).isError ? "（失败）" : ""}\n\n\`\`\`\n${textOf(m)}\n\`\`\``, "");
+				lines.push(`> 工具结果 \`${(m as any).toolName ?? ""}\`${(m as any).isError ? "（失败）" : ""}\n\n\`\`\`\n${textOf(m)}\n\`\`\``, "");
 			}
 		}
 		return lines.join("\n");

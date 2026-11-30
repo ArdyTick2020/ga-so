@@ -5,7 +5,7 @@
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AutoComplete, message, Modal, Select, Tooltip } from 'antd'
 import { useAutoRef } from '@/workbench/useAutoRef'
 import { Lucide } from '@/components/lucide'
@@ -27,6 +27,7 @@ import {
     openAiFileLocation,
     openCardDiff,
     readAiChat,
+    refreshTargetFileCandidates,
     regenerateEdited,
     regenerateMessage,
     removeImage,
@@ -287,11 +288,21 @@ export function AiChatPanel() {
     const fileRef = useRef<HTMLInputElement>(null)
     const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
     const [targetPicker, setTargetPicker] = useState<{ block: ParsedCodeBlock; path: string } | null>(null)
+    const [showScrollBottom, setShowScrollBottom] = useState(false)
+    const stickToBottomRef = useRef(true)
 
     const fileOptions = useMemo(
         () => (targetPicker ? listTargetFileCandidates().map(value => ({ value })) : []),
-        [targetPicker]
+        [targetPicker, view.messages]
     )
+
+    const scrollToBottom = useCallback(() => {
+        const list = listRef.current
+        if (!list) return
+        list.scrollTop = list.scrollHeight
+        stickToBottomRef.current = true
+        setShowScrollBottom(false)
+    }, [])
 
     /// 首次挂载：同步状态并自动恢复上次对话历史 + 连 SSE
     useEffect(() => {
@@ -299,13 +310,49 @@ export function AiChatPanel() {
         connectAgent()
     }, [])
 
-    /// 有新内容时贴底滚动：仅在用户本就靠近底部时跟随，避免打断回看
+    /// 挂载、历史水合、面板重新打开、流式增量或消息数量变化时自动吸底
+    const lastMessage = view.messages[view.messages.length - 1]
+    useLayoutEffect(() => {
+        if (view.focusId) return
+        if (!stickToBottomRef.current) return
+        scrollToBottom()
+        const raf = window.requestAnimationFrame(() => {
+            if (stickToBottomRef.current) scrollToBottom()
+        })
+        return () => window.cancelAnimationFrame(raf)
+    }, [
+        scrollToBottom,
+        view.hydratedNonce,
+        view.focusId,
+        view.messages.length,
+        view.sending,
+        lastMessage?.content,
+        lastMessage?.thinking,
+        lastMessage?.tools?.length,
+        lastMessage?.cards?.length
+    ])
+
+    /// 面板尺寸变化（例如隐藏左侧边栏后重新打开、调整宽窄）时若本就在底部则继续锁定底部
     useEffect(() => {
         const list = listRef.current
-        if (!list) return
-        const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 120
-        if (nearBottom) list.scrollTop = list.scrollHeight
-    }, [view.messages.length, view.sending, view.messages[view.messages.length - 1]?.content])
+        if (!list || typeof ResizeObserver === 'undefined') return
+        const observer = new ResizeObserver(() => {
+            if (list.clientHeight > 0 && stickToBottomRef.current && !view.focusId) {
+                list.scrollTop = list.scrollHeight
+            }
+        })
+        observer.observe(list)
+        return () => observer.disconnect()
+    }, [view.focusId])
+
+    const handleListScroll = (): void => {
+        const list = listRef.current
+        if (!list || list.clientHeight <= 0) return
+        const distance = list.scrollHeight - list.scrollTop - list.clientHeight
+        const near = distance < 80
+        stickToBottomRef.current = near
+        setShowScrollBottom(!near && list.scrollHeight > list.clientHeight + 120)
+    }
 
     /// 输入框自适应高度
     useEffect(() => {
@@ -332,6 +379,7 @@ export function AiChatPanel() {
         if (!canSend) return
         const text = draft.trim()
         setDraft('')
+        stickToBottomRef.current = true
         await sendMessage(text)
     }
 
@@ -357,16 +405,33 @@ export function AiChatPanel() {
     }
 
     /**
-     * 点击代码块「应用」：直接打开并暂存到目标文件；未指定路径且编辑器未打开任何文件时弹出路径选择
+     * 点击代码块「应用」：优先智能局部补丁到目标文件；未指定路径时拉取完整工作区文件供选择；拦截危险整文件覆盖时二次确认
      */
-    const handleApplyBlock = async (block: ParsedCodeBlock, explicitPath?: string): Promise<void> => {
-        const res = await applyCodeBlockToTarget(block, explicitPath)
+    const handleApplyBlock = async (
+        block: ParsedCodeBlock,
+        explicitPath?: string,
+        forceFullReplace = false
+    ): Promise<void> => {
+        const res = await applyCodeBlockToTarget(block, explicitPath, forceFullReplace)
         if (res.ok) {
-            message.info('已写入编辑器预览，请在编辑器顶部点击「确认应用」或「取消应用」')
+            const modeLabel = res.mode === 'full' ? '预览修改' : '局部补丁预览'
+            message.info(`已生成${modeLabel}，请在编辑器顶部点击「确认应用」或「取消应用」`)
             return
         }
         if (res.needsPicker) {
+            void refreshTargetFileCandidates()
             setTargetPicker({ block, path: '' })
+            return
+        }
+        if (res.canForceFull) {
+            Modal.confirm({
+                title: '未能定位局部修改位置',
+                content: res.error || '当前代码块为局部片段，无法自动匹配到原文件位置。若继续强行整文件替换，原文件其余内容将被替换；你也可以取消后先在编辑器中框选目标区域再点「应用」。',
+                okText: '确认整文件替换',
+                okButtonProps: { danger: true },
+                cancelText: '取消',
+                onOk: () => void handleApplyBlock(block, explicitPath ?? res.path, true)
+            })
             return
         }
         if (res.error) {
@@ -446,12 +511,13 @@ export function AiChatPanel() {
                 </div>
             ) : null}
 
-            <div className="ai-list" ref={listRef}>
+            <div className="ai-list" ref={listRef} onScroll={handleListScroll}>
                 {view.messages.map((msg, msgIndex) => {
                     const focused = view.focusId === msg.id
                     const flashCls = focused && view.focusNonce
                         ? (view.focusNonce % 2 === 0 ? 'ai-msg--flash-a' : 'ai-msg--flash-b')
                         : ''
+                    const isEditing = editing?.id === msg.id
                     const hasPriorUser = msg.role === 'assistant'
                         && view.messages.slice(0, msgIndex).some(prev => prev.role === 'user')
                     return (
@@ -461,12 +527,13 @@ export function AiChatPanel() {
                             className={[
                                 'ai-msg',
                                 `ai-msg--${msg.role}`,
+                                isEditing ? 'ai-msg--editing' : '',
                                 focused ? 'ai-msg--focus' : '',
                                 flashCls
                             ].filter(Boolean).join(' ')}
                         >
                             {msg.role === 'user' ? (
-                                <div className="ai-bubble">
+                                <div className={`ai-bubble${isEditing ? ' ai-bubble--editing' : ''}`}>
                                     {msg.refs?.length ? (
                                         <div className="ai-bubble__refs">
                                             {msg.refs.map(ref => (
@@ -511,6 +578,7 @@ export function AiChatPanel() {
                                     {editing?.id === msg.id ? (
                                         <div className="ai-bubble__edit">
                                             <textarea
+                                                autoFocus
                                                 className="ai-bubble__editor"
                                                 value={editing.text}
                                                 onChange={event => setEditing({ id: msg.id, text: event.target.value })}
@@ -627,6 +695,18 @@ export function AiChatPanel() {
                     )
                 })}
             </div>
+
+            {showScrollBottom ? (
+                <button
+                    type="button"
+                    className="ai-scroll-bottom"
+                    title="滚动到最新消息"
+                    onClick={scrollToBottom}
+                >
+                    <Lucide icon="ArrowDown" size="0.9em" />
+                    <span>回到底部</span>
+                </button>
+            ) : null}
 
             <div
                 className={dragging ? 'ai-composer ai-composer--drag' : 'ai-composer'}

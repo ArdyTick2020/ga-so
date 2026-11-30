@@ -541,8 +541,9 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 			store.backup(agent.state.messages, "rewind");
 			(agent.state.messages as any).splice(cutAt);
 			store.save(agent.state.messages);
-			// 回滚后清前缀指纹：下一轮按新会话重建缓存前缀记账
+			// 回滚后清前缀指纹与压缩缓存：下一轮按新会话重建
 			runtime.tracker?.reset();
+			runtime.resetCompaction();
 			broadcast("rewind", { messages: serializeMessages(agent.state.messages) });
 			if (!rawText) {
 				sendJson(res, 200, { ok: true, reprompted: false });
@@ -628,6 +629,7 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 			}
 			store.save(agent.state.messages);
 			runtime.tracker?.reset();
+			runtime.resetCompaction();
 			const serialized = serializeMessages(agent.state.messages);
 			broadcast("history_changed", { messages: serialized });
 			sendJson(res, 200, { ok: true, messages: serialized });
@@ -647,8 +649,17 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 			msgs.splice(0, msgs.length, ...sys);
 			store.save(agent.state.messages);
 			runtime.tracker?.reset();
+			runtime.resetCompaction();
 			broadcast("history_changed", { messages: [] });
 			sendJson(res, 200, { ok: true, messages: [] });
+			return true;
+		}
+
+		if (url === "/api/export" && req.method === "GET") {
+			sendJson(res, 200, {
+				markdown: store.exportMarkdown(agent.state.messages),
+				messages: serializeMessages(agent.state.messages),
+			});
 			return true;
 		}
 
