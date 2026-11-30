@@ -1,0 +1,322 @@
+/*---------------------------------------------
+ * 主内容区样式：右侧拖动分隔条 + 顶部标签栏 + 正文帧
+ * 尺寸全部走 --wb-scale；宽度让位与分隔条共用 --wb-panel-width
+ *----------------------------------------------*/
+
+/* 外壳：常驻主内容区，右侧与底部各留一道与弹出栏底部等宽的外边距；不裁剪以便分隔条跨缝 */
+.mainland {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    margin-right: calc(8.57px * var(--wb-scale));
+    margin-bottom: calc(8.57px * var(--wb-scale));
+    z-index: 95;
+}
+
+/* 展开时整体右移一个面板宽 + 一道缝隙（与弹出栏宽度同源） */
+.mainland.mainland--pushed {
+    margin-left: calc(var(--wb-panel-width) + calc(4px * var(--wb-scale)));
+}
+
+/* 右侧弹出栏展开时，为右侧面板让位；宽度变量缺省回落到左侧面板宽度 */
+.mainland.mainland--pushed-right {
+    margin-right: calc(var(--wb-right-panel-width, var(--wb-panel-width)) + calc(12.57px * var(--wb-scale)));
+}
+
+/* 分隔条：落在内容面板与弹出栏之间的缝隙中心，按下即开始左右拖动 */
+.mainland .mainland__resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(-2.14px * var(--wb-scale));
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(4.29px * var(--wb-scale));
+    cursor: col-resize;
+    user-select: none;
+    z-index: 1;
+    transition: background .15s;
+}
+
+.mainland .mainland__resizer::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(-8.57px * var(--wb-scale));
+    right: calc(-8.57px * var(--wb-scale));
+}
+
+/* 右侧分隔条：镜像到内容区右缘，落在与右侧弹出栏之间的缝隙中心 */
+.mainland .mainland__resizer--right {
+    left: auto;
+    right: calc(-6.29px * var(--wb-scale));
+    transform: translateX(50%);
+}
+
+.mainland .mainland__resizer:hover {
+    background: var(--wb-hover-bg);
+}
+
+.mainland .mainland__resizer:hover .mainland__grip-dot {
+    background: var(--wb-color-focus);
+}
+
+.mainland .mainland__grip {
+    display: flex;
+    flex-direction: column;
+    gap: calc(2.14px * var(--wb-scale));
+}
+
+.mainland .mainland__grip-dot {
+    width: calc(3.21px * var(--wb-scale));
+    height: calc(3.21px * var(--wb-scale));
+    border-radius: 50%;
+    background: var(--wb-outline-color);
+    transition: background .15s;
+}
+
+/* 内容面板：与侧边弹出层面板一致的视觉（同圆角、同边框），并裁剪自身溢出
+   底色与边框同色，取边框色与页面底色各半，只比页面底色深一点 */
+.mainland .mainland__panel {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    /* 面板基调：底色与边框共用同一个混色结果 */
+    --wb-panel-tone: color-mix(in srgb, var(--wb-border-color) 50%, var(--wb-page-bg));
+    background: var(--wb-panel-tone);
+    border: var(--wb-border-width) solid var(--wb-panel-tone);
+    border-radius: var(--wb-radius-md);
+}
+
+/* 顶部横幅：AI 改动确认条等插槽，固定高度不参与正文滚动 */
+.mainland .mainland__banner {
+    flex: none;
+    min-width: 0;
+}
+
+/* 顶部横幅没有实际内容时不占位，避免空条撑出缝隙 */
+.mainland .mainland__banner:empty { display: none; }
+
+/* 内容帧：正文由外部渲染，优先把高度交给内部编辑器/Diff 滚动容器 */
+.mainland .mainland__frame {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+}
+
+/* 欢迎空态：无页签时铺满整块内容区并居中提示 */
+.mainland .mainland__frame.mainland__frame--empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: auto;
+    padding: calc(16px * var(--wb-scale));
+    color: var(--wb-text-color-secondary);
+    font-size: var(--wb-font-size-base);
+    user-select: none;
+}
+
+/* 顶部标签栏：页签区横向滚动，「更多」触发器仅在溢出时出现 */
+.mainland .editor-tabs {
+    display: flex;
+    align-items: stretch;
+    flex-shrink: 0;
+    height: var(--wb-tab-height);
+    background: color-mix(in srgb, var(--wb-text-color) 4%, transparent);
+    border-bottom: var(--wb-border-width) solid var(--wb-border-color);
+    user-select: none;
+}
+
+.mainland .editor-tabs .editor-tabs__more {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 0 calc(4.29px * var(--wb-scale));
+}
+
+.mainland .editor-tabs .editor-tabs__more .wb-icon-btn {
+    --wb-icon-btn-size: var(--wb-control-sm);
+    --wb-icon-radius: var(--wb-radius-sm);
+}
+
+/* 动作插位：页签区右侧，外部注册的动作按注册顺序排列 */
+.mainland .editor-tabs .editor-tabs__actions {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: calc(2.14px * var(--wb-scale));
+    padding: 0 calc(4.29px * var(--wb-scale));
+    border-left: var(--wb-border-width) solid var(--wb-border-color);
+}
+
+.mainland .editor-tabs .editor-tabs__action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--wb-radius-sm);
+    cursor: pointer;
+    transition: background-color .2s;
+}
+
+.mainland .editor-tabs .editor-tabs__action .wb-icon-btn {
+    --wb-icon-btn-size: var(--wb-control);
+    --wb-icon-radius: var(--wb-radius-sm);
+}
+
+.mainland .editor-tabs .editor-tabs__action:hover {
+    background-color: var(--wb-hover-bg);
+}
+
+.mainland .editor-tabs .editor-tabs__list {
+    display: flex;
+    align-items: stretch;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    /* 还能向左 / 向右滚动时，两侧浮出渐变阴影（两侧都顶住则不显示） */
+    background-image:
+        linear-gradient(to right, color-mix(in srgb, var(--wb-text-color) 12%, transparent), transparent),
+        linear-gradient(to left, color-mix(in srgb, var(--wb-text-color) 12%, transparent), transparent);
+    background-position: left center, right center;
+    background-repeat: no-repeat;
+    background-size: 0 0, 0 0;
+}
+
+.mainland .editor-tabs .editor-tabs__list::-webkit-scrollbar {
+    display: none;
+}
+
+.mainland .editor-tabs .editor-tabs__list--canleft {
+    background-size: calc(12.86px * var(--wb-scale)) 100%, 0 0;
+}
+
+.mainland .editor-tabs .editor-tabs__list--canright {
+    background-size: 0 0, calc(12.86px * var(--wb-scale)) 100%;
+}
+
+.mainland .editor-tabs .editor-tabs__list--canleft.editor-tabs__list--canright {
+    background-size:
+        calc(12.86px * var(--wb-scale)) 100%,
+        calc(12.86px * var(--wb-scale)) 100%;
+}
+
+.mainland .editor-tabs .editor-tabs__tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: calc(6.43px * var(--wb-scale));
+    flex: 0 0 auto;
+    max-width: calc(192.86px * var(--wb-scale));
+    height: 100%;
+    padding: 0 calc(8.57px * var(--wb-scale)) 0 calc(10.71px * var(--wb-scale));
+    border-right: var(--wb-border-width) solid var(--wb-border-color);
+    color: var(--wb-text-color-secondary);
+    font-size: var(--wb-font-size-sm);
+    cursor: pointer;
+    transition: background-color .2s, color .2s;
+}
+
+.mainland .editor-tabs .editor-tabs__tab:hover {
+    background-color: var(--wb-hover-bg);
+}
+
+.mainland .editor-tabs .editor-tabs__tab .editor-tabs__icon {
+    display: inline-flex;
+    flex-shrink: 0;
+}
+
+.mainland .editor-tabs .editor-tabs__tab .editor-tabs__label {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* 预览页签文字斜体（VSCode 同款），固定后恢复正常 */
+.mainland .editor-tabs .editor-tabs__tab.editor-tabs__tab--preview .editor-tabs__label {
+    font-style: italic;
+}
+
+.mainland .editor-tabs .editor-tabs__tab .editor-tabs__close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: calc(17.14px * var(--wb-scale));
+    height: calc(17.14px * var(--wb-scale));
+    border-radius: var(--wb-radius-sm);
+    /* 非激活页签的关闭位默认隐去，hover 才现 */
+    opacity: 0;
+    transition: opacity .2s, background-color .2s;
+}
+
+.mainland .editor-tabs .editor-tabs__tab .editor-tabs__close:hover {
+    background-color: var(--wb-border-color);
+}
+
+.mainland .editor-tabs .editor-tabs__tab .editor-tabs__dot {
+    display: none;
+    width: calc(8.57px * var(--wb-scale));
+    height: calc(8.57px * var(--wb-scale));
+    border-radius: 50%;
+    background: var(--wb-text-color);
+}
+
+.mainland .editor-tabs .editor-tabs__tab:hover .editor-tabs__close {
+    opacity: 1;
+}
+
+/* 有未保存改动时关闭位常显圆点，hover 换回叉 */
+.mainland .editor-tabs .editor-tabs__tab.editor-tabs__tab--dirty .editor-tabs__close {
+    opacity: 1;
+}
+
+.mainland .editor-tabs .editor-tabs__tab.editor-tabs__tab--dirty .editor-tabs__dot {
+    display: block;
+}
+
+.mainland .editor-tabs .editor-tabs__tab.editor-tabs__tab--dirty .editor-tabs__close svg {
+    display: none;
+}
+
+.mainland .editor-tabs .editor-tabs__tab.editor-tabs__tab--dirty:hover .editor-tabs__dot {
+    display: none;
+}
+
+.mainland .editor-tabs .editor-tabs__tab.editor-tabs__tab--dirty:hover .editor-tabs__close svg {
+    display: block;
+}
+
+.mainland .editor-tabs .editor-tabs__tab--active {
+    background: var(--wb-page-bg);
+    color: var(--wb-text-color);
+    border-right: none;
+}
+
+.mainland .editor-tabs .editor-tabs__tab--active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: calc(var(--wb-border-width) * 2);
+    background: var(--wb-color-focus);
+}
+
+.mainland .editor-tabs .editor-tabs__tab--active .editor-tabs__close {
+    opacity: 1;
+}

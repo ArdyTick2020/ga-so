@@ -1,0 +1,10 @@
+/*---------------------------------------------
+ * 工作区目录树容器：字号 / 配色交给 components/tree
+ *----------------------------------------------*/
+
+.workspace-tree {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+    outline: none;
+}

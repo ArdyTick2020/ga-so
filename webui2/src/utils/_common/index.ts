@@ -1,0 +1,1 @@
+export { dethis, type DeepSafe } from './dethis'

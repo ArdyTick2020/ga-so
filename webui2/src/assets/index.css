@@ -1,0 +1,383 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import './fonts/MiSans.css';
+
+@custom-variant dark (&:is(.dark *));
+
+/* ============================================================
+   shadcn 基础变量
+   ============================================================ */
+:root {
+  --radius: 0.625rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+
+  /* Beautiful UI 设计变量 */
+  --ink: #16181d;
+  --ink-2: #43464c;
+  --ink-3: #83878f;
+  --surface: #ffffff;
+  --field: #f1f2f4;
+  --inset: #f5f6f8;
+  --page: #fbfbfc;
+  --canvas: #f4f5f6;
+  --line: #e6e8ec;
+  --line-strong: #d3d7de;
+  --hover: rgba(20, 24, 31, 0.06);
+  --hover-2: rgba(20, 24, 31, 0.05);
+  --accent: #2f6fec;
+  --green: #1f7a5f;
+  --red: #e3474c;
+  --orange: #e56d24;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-sans: 'MiSans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Microsoft YaHei', sans-serif;
+  --shadow-hairline: 0 0 0 1px rgba(20, 24, 31, 0.06);
+  --shadow-btn: 0 1px 2px rgba(20, 24, 31, 0.08);
+  --shadow-raised: 0 12px 30px rgba(20, 26, 40, 0.14);
+  --shadow-overlay: 0 4px 14px rgba(20, 26, 40, 0.08);
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.488 0.243 264.376);
+  --chart-2: oklch(0.696 0.17 162.48);
+  --chart-3: oklch(0.769 0.188 70.08);
+  --chart-4: oklch(0.627 0.265 303.9);
+  --chart-5: oklch(0.645 0.246 16.439);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+
+  --ink: #f0f2f5;
+  --ink-2: #c2c6cd;
+  --ink-3: #83878f;
+  --surface: #222529;
+  --field: #1a1c1f;
+  --inset: #191b1e;
+  --page: #17191c;
+  --canvas: #17191c;
+  --line: #2e3238;
+  --line-strong: #3d424a;
+  --hover: rgba(255, 255, 255, 0.07);
+  --hover-2: rgba(255, 255, 255, 0.06);
+  --shadow-hairline: 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --shadow-btn: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-surface: var(--surface);
+  --color-field: var(--field);
+  --color-inset: var(--inset);
+  --color-page: var(--page);
+  --color-canvas: var(--canvas);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-hover: var(--hover);
+  --color-hover-2: var(--hover-2);
+  --color-green: var(--green);
+  --color-red: var(--red);
+  --color-orange: var(--orange);
+
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --shadow-hairline: var(--shadow-hairline);
+  --shadow-btn: var(--shadow-btn);
+  --shadow-raised: var(--shadow-raised);
+  --shadow-overlay: var(--shadow-overlay);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+    /* 整屏外壳：页面级一律不滚动，滚动只发生在各面板内部 */
+    overflow: hidden;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-family: var(--font-sans);
+    font-size: var(--font-size-base);
+    -webkit-font-smoothing: antialiased;
+  }
+  button,
+  input,
+  textarea {
+    font: inherit;
+  }
+}
+
+/* ============================================================
+   弹层承载层
+   antd 的 Tooltip / Dropdown / Select 统一挂到这个 fixed 图层：
+   fixed 元素不参与文档滚动范围计算，弹层靠近边缘时既不会撑出
+   滚动条，也不会触发 resize 让 --wb-scale 重算。
+   图层本身不接收鼠标事件，只放行里面的弹层。
+   ============================================================ */
+.wb-popup-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  pointer-events: none;
+}
+
+.wb-popup-layer > * {
+  pointer-events: auto;
+}
+
+/* ============================================================
+   字号层级统一入口
+   以 15px 为标尺，随 --wb-scale 等比缩放，低于可读下限时锁定。
+   新增组件直接用 --font-size-*，不要再写死像素值。
+   ============================================================ */
+:root {
+  /* 以 16px 为标尺，整体缩放在 15–17.5px 之间收敛，界面整体字号更清晰舒展（编辑器正文字号仍独立走设置） */
+  --font-size-base: clamp(15px, calc(16px * var(--wb-scale, 1)), 17.5px);
+  --font-size-sm: calc(var(--font-size-base) - 1px);
+  --font-size-xs: calc(var(--font-size-base) - 2px);
+  --font-size-xxs: calc(var(--font-size-base) - 3px);
+  --font-size-lg: calc(var(--font-size-base) + 2px);
+  --font-size-xl: calc(var(--font-size-base) + 4px);
+  --font-size-2xl: calc(var(--font-size-base) + 6px);
+
+  /* 图标尺寸：由字号层级推导，视觉上只比同级文字小一点点，不再写死像素 */
+  --icon-size-sm: calc(var(--font-size-base) - 2px);
+  --icon-size: calc(var(--font-size-base) + 1px);
+  --icon-size-lg: calc(var(--font-size-base) + 3px);
+}
+
+/* antd 字号 token，覆盖后弹层 / 表单 / 表格等全部落在同一套层级上 */
+:root:root,
+.ant-app {
+  --ant-font-size: var(--font-size-base);
+  --ant-font-size-sm: var(--font-size-sm);
+  --ant-font-size-lg: var(--font-size-lg);
+  --ant-font-size-xl: var(--font-size-xl);
+}
+
+/* ============================================================
+   触摸热区统一入口
+   44px 为手指可点最小尺寸，随 --wb-scale 缩放但保底 40px。
+   可点击元素用 --touch-target 约束宽高，内部图标保持原尺寸。
+   ============================================================ */
+:root {
+  --touch-target: max(40px, calc(44px * var(--wb-scale, 1)));
+}
+
+/* 触摸设备：所有可点元素统一不小于 44px，桌面（鼠标）保持原有紧凑密度 */
+@media (pointer: coarse) {
+  :root {
+    --wb-bar-size: var(--touch-target);
+    --wb-tab-height: var(--touch-target);
+  }
+
+  :where(
+      button,
+      [role='button'],
+      a[href],
+      summary,
+      select,
+      input[type='checkbox'],
+      input[type='radio'],
+      .ant-btn,
+      .ant-dropdown-menu-item,
+      .ant-menu-item,
+      .ant-tabs-tab,
+      .ant-select-selector,
+      .ant-checkbox-wrapper,
+      .ant-radio-wrapper,
+      .ant-switch
+    ) {
+    min-height: var(--touch-target);
+  }
+
+  /* 纯图标按钮同时保证宽度，文字按钮由内容撑开 */
+  :where(button:not(.ant-btn), [role='button']:not(.ant-btn)) {
+    min-width: var(--touch-target);
+  }
+
+  :where(.ant-dropdown-menu-item, .ant-menu-item, .ant-tabs-tab) {
+    display: flex;
+    align-items: center;
+  }
+}
+
+/* ============================================================
+   弹出层阴影统一入口
+   antd 默认阴影偏重（三层叠加），这里收敛成一层浅投影，
+   新增弹出层只需复用 --wb-shadow-popup，不要再单独写死阴影。
+   ============================================================ */
+:root {
+  --wb-shadow-popup: 0 2px 8px rgba(20, 26, 40, 0.06), 0 1px 2px rgba(20, 26, 40, 0.04);
+  --wb-shadow-tooltip: 0 1px 4px rgba(20, 26, 40, 0.08);
+  --wb-shadow-overlay: 0 8px 24px rgba(20, 26, 40, 0.1), 0 2px 6px rgba(20, 26, 40, 0.05);
+}
+
+.dark {
+  --wb-shadow-popup: 0 2px 8px rgba(0, 0, 0, 0.32), 0 1px 2px rgba(0, 0, 0, 0.2);
+  --wb-shadow-tooltip: 0 1px 4px rgba(0, 0, 0, 0.4);
+  --wb-shadow-overlay: 0 8px 24px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+
+/* antd 的 token 变量，覆盖后所有走 token 的浮层都会自动变浅 */
+:root:root,
+.ant-app {
+  --ant-box-shadow: var(--wb-shadow-popup);
+  --ant-box-shadow-secondary: var(--wb-shadow-popup);
+  --ant-box-shadow-tertiary: var(--wb-shadow-tooltip);
+}
+
+/* 兜底：未走 token 变量的组件直接用类名统一 */
+.ant-dropdown-menu,
+.ant-select-dropdown,
+.ant-popover-inner,
+.ant-picker-panel-container,
+.ant-menu-submenu-popup > .ant-menu,
+.ant-cascader-menu,
+.ant-table-filter-dropdown,
+.ant-message-notice-content,
+.ant-notification-notice {
+  box-shadow: var(--wb-shadow-popup) !important;
+}
+
+.ant-tooltip-inner {
+  box-shadow: var(--wb-shadow-tooltip) !important;
+}
+
+.ant-modal-content,
+.ant-drawer-content {
+  box-shadow: var(--wb-shadow-overlay) !important;
+}
+
+/* ============================================================
+   滚动条统一入口
+   所有滚动容器共用一套外观：粗细 / 滑块色 / hover 色均可调。
+   需要定向覆盖时仍可写更具体的选择器（如隐藏滚动条）。
+   ============================================================ */
+:root {
+  --scrollbar-size: calc(8.57px * var(--wb-scale, 1));
+  --scrollbar-color: var(--wb-scrollbar-color, #d9d9d9);
+  --scrollbar-color-hover: var(--wb-scrollbar-color-hover, #bfbfbf);
+}
+
+/* 滚动条：粗细 / 滑块色可调；全局生效，.scrollbar 仅供显式复用 */
+*,
+.scrollbar {
+  /* Firefox 兜底 */
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-color) transparent;
+}
+
+*::-webkit-scrollbar,
+.scrollbar::-webkit-scrollbar {
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
+}
+
+*::-webkit-scrollbar-track,
+.scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb,
+.scrollbar::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-color);
+  border-radius: calc(var(--scrollbar-size) / 2);
+}
+
+*::-webkit-scrollbar-thumb:hover,
+.scrollbar::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-color-hover);
+}

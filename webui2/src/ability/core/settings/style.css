@@ -1,0 +1,106 @@
+/*---------------------------------------------
+ * 设置弹窗：标题栏搜索 + 左侧目录 + 拖动分隔条 + 右侧内容
+ *----------------------------------------------*/
+
+/* 标题栏：设置标题与搜索框分居两端；右侧留出关闭按钮的位置 */
+.settings-dialog .settings-dialog__title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: calc(8px * var(--wb-scale)) calc(16px * var(--wb-scale));
+    padding-right: calc(24px * var(--wb-scale));
+}
+
+.settings-dialog .settings-dialog__title-text {
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.settings-dialog .settings-dialog__search {
+    flex: 0 1 calc(240px * var(--wb-scale));
+    min-width: calc(140px * var(--wb-scale));
+    max-width: 100%;
+}
+
+/* 面板主体：目录 / 分隔条 / 内容三列铺满弹窗正文 */
+.settings-dialog .settings-panel {
+    display: flex;
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+}
+
+/* 目录区：底色比正文略深，超出滚动 */
+.settings-dialog .settings-panel__catalog {
+    flex-shrink: 0;
+    min-width: 0;
+    overflow: auto;
+    padding: calc(8px * var(--wb-scale)) calc(6px * var(--wb-scale));
+    background: color-mix(in srgb, var(--wb-text-color) 3%, transparent);
+    border-right: var(--wb-border-width) solid var(--wb-border-color);
+}
+
+/* 默认目录树的行内边距，让文字不贴边 */
+.settings-dialog .settings-panel__catalog .tree-row {
+    padding-left: calc(4px * var(--wb-scale));
+    padding-right: calc(8px * var(--wb-scale));
+}
+
+/* 分隔条：4px 热区，hover 高亮抓握点 */
+.settings-dialog .settings-panel__resizer {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: calc(4px * var(--wb-scale));
+    cursor: col-resize;
+    user-select: none;
+    transition: background-color .15s;
+}
+
+/* 扩大左右各 4px 的命中范围，不占布局 */
+.settings-dialog .settings-panel__resizer::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(-4px * var(--wb-scale));
+    right: calc(-4px * var(--wb-scale));
+}
+
+.settings-dialog .settings-panel__resizer:hover {
+    background: var(--wb-hover-bg);
+}
+
+.settings-dialog .settings-panel__grip {
+    display: flex;
+    flex-direction: column;
+    gap: calc(2px * var(--wb-scale));
+}
+
+.settings-dialog .settings-panel__grip-dot {
+    width: calc(3px * var(--wb-scale));
+    height: calc(3px * var(--wb-scale));
+    border-radius: 50%;
+    background: var(--wb-outline-color);
+    transition: background-color .15s;
+}
+
+.settings-dialog .settings-panel__resizer:hover .settings-panel__grip-dot {
+    background: var(--wb-color-focus);
+}
+
+/* 内容区：由注册方渲染，超出滚动；空态垂直留白 */
+.settings-dialog .settings-panel__content {
+    flex: 1;
+    min-width: 0;
+    overflow: auto;
+    padding: calc(16px * var(--wb-scale)) calc(20px * var(--wb-scale));
+}
+
+.settings-dialog .settings-panel__content .ant-empty {
+    margin-top: calc(96px * var(--wb-scale));
+}

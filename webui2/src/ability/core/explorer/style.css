@@ -1,0 +1,568 @@
+/*---------------------------------------------
+ * 资源管理器：Windows 式工具条 / 导航树 / 图标视图
+ * 尺寸走 --wb-scale，颜色 / 字号 / 图标走全局层级
+ *----------------------------------------------*/
+
+.explorer {
+    display: flex;
+    flex-direction: column;
+    /* 弹窗主体是 flex 行，这里必须占满宽度，否则会按内容收缩成一半 */
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    min-height: 0;
+    font-size: var(--wb-font-size-sm);
+    /* 图标默认比文字大一档，局部按需要再覆盖 */
+    --wb-icon-size: var(--icon-size);
+    /* 目录名 / 文件名不参与选中复制 */
+    user-select: none;
+}
+
+/* ============ 工具条：前进后退 + 地址栏 + 搜索 ============ */
+
+.explorer__toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--wb-space-sm);
+    flex: 0 0 auto;
+    padding: var(--wb-space-xs) var(--wb-space-md);
+    border-bottom: var(--wb-border-width) solid var(--wb-border-color);
+}
+
+.explorer__nav-group {
+    display: flex;
+    align-items: center;
+    gap: var(--wb-space-3xs);
+}
+
+.explorer__icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--wb-control-lg);
+    height: var(--wb-control-lg);
+    padding: 0;
+    border: none;
+    border-radius: var(--wb-radius-md);
+    background: transparent;
+    color: var(--wb-text-color);
+    font-size: var(--wb-icon-size);
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color .2s;
+    --wb-icon-size: var(--icon-size-lg);
+}
+
+.explorer__icon-btn:hover:not(:disabled) {
+    background: var(--wb-hover-bg);
+}
+
+.explorer__icon-btn:disabled {
+    color: var(--wb-text-color-secondary);
+    opacity: .4;
+    cursor: default;
+}
+
+.explorer__address {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+    height: var(--wb-control-lg);
+    padding-inline: var(--wb-space-sm);
+    border: var(--wb-border-width) solid var(--wb-border-color);
+    border-radius: var(--wb-radius-md);
+    background: var(--wb-page-bg);
+    overflow: hidden;
+}
+
+.explorer__crumb {
+    flex: 0 1 auto;
+    max-width: calc(180px * var(--wb-scale));
+    height: calc(var(--wb-control-lg) - 2 * var(--wb-border-width));
+    padding-inline: var(--wb-space-2xs);
+    border: none;
+    border-radius: var(--wb-radius-sm);
+    background: transparent;
+    color: var(--wb-text-color);
+    font: inherit;
+    cursor: pointer;
+}
+
+.explorer__crumb:hover {
+    background: var(--wb-hover-bg);
+}
+
+.explorer__crumb-sep {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    color: var(--wb-text-color-secondary);
+    --wb-icon-size: var(--icon-size-sm);
+}
+
+/* 搜索框 */
+.explorer__search {
+    display: flex;
+    align-items: center;
+    gap: var(--wb-space-xs);
+    flex: 0 1 calc(200px * var(--wb-scale));
+    min-width: calc(110px * var(--wb-scale));
+    height: var(--wb-control-lg);
+    padding-inline: var(--wb-space-sm);
+    border: var(--wb-border-width) solid var(--wb-border-color);
+    border-radius: var(--wb-radius-md);
+    background: var(--wb-page-bg);
+}
+
+.explorer__search-icon {
+    flex: 0 0 auto;
+    color: var(--wb-text-color-secondary);
+    --wb-icon-size: var(--icon-size-sm);
+}
+
+.explorer__search-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--wb-text-color);
+    font: inherit;
+}
+
+.explorer__search-input::placeholder {
+    color: var(--wb-text-color-secondary);
+}
+
+/* ============ 命令条 ============ */
+
+.explorer__command {
+    display: flex;
+    align-items: center;
+    gap: var(--wb-space-xs);
+    flex: 0 0 auto;
+    padding: var(--wb-space-3xs) var(--wb-space-md);
+    border-bottom: var(--wb-border-width) solid var(--wb-border-color);
+}
+
+.explorer__cmd {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--wb-space-xs);
+    height: var(--wb-control);
+    padding-inline: var(--wb-space-sm);
+    border: none;
+    border-radius: var(--wb-radius-sm);
+    background: transparent;
+    color: var(--wb-text-color);
+    font: inherit;
+    cursor: pointer;
+    transition: background-color .2s;
+    --wb-icon-size: var(--icon-size);
+}
+
+.explorer__cmd:hover {
+    background: var(--wb-hover-bg);
+}
+
+/* 命令条右侧的额外操作区：上传按钮等 */
+.explorer__command-extra {
+    display: flex;
+    align-items: center;
+    gap: var(--wb-space-xs);
+    margin-inline-start: auto;
+}
+
+/* 上传入口按钮组 */
+.explorer__upload-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--wb-space-2xs);
+}
+
+.explorer__upload-actions .explorer__cmd:disabled {
+    color: var(--wb-text-color-secondary);
+    opacity: .5;
+    cursor: default;
+}
+
+/* ============ 主体：导航树 + 内容区 ============ */
+
+.explorer__body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+}
+
+.explorer__nav {
+    flex: 0 0 calc(190px * var(--wb-scale));
+    min-width: 0;
+    padding: var(--wb-space-xs) var(--wb-space-sm);
+    border-right: var(--wb-border-width) solid var(--wb-border-color);
+    background: var(--wb-page-bg);
+    overflow: auto;
+}
+
+.explorer__nav-title {
+    padding: var(--wb-space-3xs) var(--wb-space-sm);
+    color: var(--wb-text-color-secondary);
+    font-size: var(--wb-font-size-xs);
+}
+
+.explorer__nav-row {
+    display: flex;
+    align-items: center;
+    gap: var(--wb-space-xs);
+    height: var(--wb-control);
+    padding-inline-end: var(--wb-space-xs);
+    border-radius: var(--wb-radius-sm);
+    color: var(--wb-text-color);
+    white-space: nowrap;
+    cursor: default;
+    transition: background-color .2s;
+}
+
+.explorer__nav-row:hover {
+    background: var(--wb-hover-bg);
+}
+
+/* 激活目录：与内容区共用一套强调色混色 */
+.explorer__nav-row--active,
+.explorer__nav-row--active:hover {
+    background: color-mix(in srgb, var(--wb-color-focus) 16%, var(--wb-hover-bg));
+}
+
+.explorer__nav-arrow {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: calc(14px * var(--wb-scale));
+    height: 100%;
+    color: var(--wb-text-color-secondary);
+    cursor: pointer;
+    --wb-icon-size: var(--icon-size-sm);
+}
+
+/* 没有子目录时用等宽占位保证图标纵向对齐 */
+.explorer__nav-arrow--empty {
+    cursor: default;
+}
+
+.explorer__nav-icon {
+    display: inline-flex;
+    flex: 0 0 auto;
+    color: var(--wb-text-color-secondary);
+    --wb-icon-size: var(--icon-size-sm);
+}
+
+/* 目录沿用全局 warning 色 */
+.explorer__nav-icon--folder {
+    color: var(--wb-color-warning);
+}
+
+.explorer__nav-label {
+    min-width: 0;
+    font-size: var(--wb-font-size-sm);
+    line-height: 1;
+}
+
+.explorer__content {
+    flex: 1;
+    min-width: 0;
+    padding: var(--wb-space-md);
+    overflow: auto;
+}
+
+/* 大图标：自适应列宽，窄窗自动减少列数 */
+.explorer__content--grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(calc(140px * var(--wb-scale)), 1fr));
+    align-content: start;
+    gap: var(--wb-space-xs);
+}
+
+.explorer__tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--wb-space-xs);
+    min-width: 0;
+    padding: var(--wb-space-sm) var(--wb-space-xs);
+    border: var(--wb-border-width) solid transparent;
+    border-radius: var(--wb-radius-md);
+    text-align: center;
+    cursor: default;
+    transition: background-color .2s, border-color .2s;
+}
+
+.explorer__content--grid .explorer__tile {
+    min-height: calc(104px * var(--wb-scale));
+}
+
+.explorer__tile:hover {
+    background: var(--wb-hover-bg);
+}
+
+/* 选中态：和导航树、面板高亮同一套混色 */
+.explorer__tile--selected,
+.explorer__tile--selected:hover {
+    background: color-mix(in srgb, var(--wb-color-focus) 16%, var(--wb-hover-bg));
+    border-color: color-mix(in srgb, var(--wb-color-focus) 35%, transparent);
+}
+
+.explorer__tile-icon {
+    display: inline-flex;
+    flex: 0 0 auto;
+    color: var(--wb-text-color-secondary);
+    --wb-icon-size: calc(30px * var(--wb-scale));
+}
+
+.explorer__tile-icon--folder {
+    color: var(--wb-color-warning);
+}
+
+.explorer__tile-name {
+    width: 100%;
+    color: var(--wb-text-color);
+    font-size: var(--wb-font-size-sm);
+    line-height: 1.35;
+    word-break: break-all;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.explorer__tile-meta {
+    max-width: 100%;
+    color: var(--wb-text-color-secondary);
+    font-size: var(--wb-font-size-xs);
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 明细视图：同一个骨架改成横向排布 */
+.explorer__content--list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.explorer__content--list .explorer__tile {
+    flex-direction: row;
+    align-items: center;
+    min-height: var(--wb-control);
+    padding-inline: var(--wb-space-sm);
+    text-align: left;
+    gap: var(--wb-space-sm);
+}
+
+.explorer__content--list .explorer__tile-icon {
+    --wb-icon-size: var(--icon-size);
+}
+
+.explorer__content--list .explorer__tile-name {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+    -webkit-line-clamp: 1;
+    word-break: normal;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.explorer__content--list .explorer__tile-meta {
+    flex: 0 0 auto;
+    min-width: calc(52px * var(--wb-scale));
+    text-align: right;
+}
+
+.explorer__empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: calc(160px * var(--wb-scale));
+    color: var(--wb-text-color-secondary);
+    font-size: var(--wb-font-size-sm);
+}
+
+/* 网格空状态占满整行 */
+.explorer__content--grid .explorer__empty,
+.explorer__content--grid .explorer__more {
+    grid-column: 1 / -1;
+}
+
+.explorer__more {
+    display: flex;
+    justify-content: center;
+    padding: var(--wb-space-sm) 0;
+}
+
+.explorer__more-btn {
+    padding: var(--wb-space-xs) var(--wb-space-md);
+    border: var(--wb-border-width) solid var(--wb-border-color);
+    border-radius: var(--wb-radius-md);
+    background: transparent;
+    color: var(--wb-text-color-secondary);
+    font-size: var(--wb-font-size-xs);
+    cursor: pointer;
+}
+
+.explorer__more-btn:hover {
+    border-color: var(--wb-color-focus);
+    color: var(--wb-color-focus);
+}
+
+/* ============ 状态栏 ============ */
+
+/* 内容区与状态栏之间的额外区域：上传进度 */
+.explorer__footer {
+    flex: 0 0 auto;
+    padding: var(--wb-space-xs) var(--wb-space-md);
+    border-top: var(--wb-border-width) solid var(--wb-border-color);
+    background: var(--wb-page-bg);
+}
+
+/* ============ 上传进度 / 完成提示 ============ */
+
+.workspace-upload {
+    display: flex;
+    flex-direction: column;
+    gap: var(--wb-space-3xs);
+}
+
+.workspace-upload__row {
+    display: flex;
+    align-items: center;
+    gap: var(--wb-space-xs);
+    font-size: var(--wb-font-size-xs);
+    color: var(--wb-text-color-secondary);
+}
+
+.workspace-upload__icon {
+    flex: 0 0 auto;
+    color: var(--wb-color-focus);
+    --wb-icon-size: var(--icon-size-sm);
+}
+
+.workspace-upload__name {
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--wb-text-color);
+}
+
+.workspace-upload__count {
+    flex: 0 0 auto;
+    font-variant-numeric: tabular-nums;
+}
+
+.workspace-upload__bar {
+    height: calc(4px * var(--wb-scale));
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--wb-text-color) 12%, transparent);
+    overflow: hidden;
+}
+
+.workspace-upload__bar > i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--wb-color-focus);
+    transition: width 0.12s linear;
+}
+
+.workspace-upload--done {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--wb-space-xs);
+    font-size: var(--wb-font-size-xs);
+    color: var(--wb-text-color-secondary);
+}
+
+/* ============ 解压目标弹窗 ============ */
+
+.workspace-extract__label {
+    margin: 0 0 var(--wb-space-sm);
+    font-size: var(--wb-font-size-sm);
+    color: var(--wb-text-color-secondary);
+}
+
+.workspace-extract__hint {
+    margin: var(--wb-space-xs) 0 0;
+    font-size: var(--wb-font-size-xs);
+    line-height: 1.5;
+    color: var(--wb-text-color-secondary);
+}
+
+.workspace-extract__hint.is-error {
+    color: var(--wb-color-danger, #e5484d);
+}
+
+.explorer__status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--wb-space-md);
+    flex: 0 0 auto;
+    height: var(--wb-control);
+    padding: 0 var(--wb-space-md);
+    border-top: var(--wb-border-width) solid var(--wb-border-color);
+    color: var(--wb-text-color-secondary);
+    font-size: var(--wb-font-size-xs);
+}
+
+/* ============ 弹窗容器 ============ */
+
+/* 与主界面面板同一套圆角与描边，内容贴边 */
+.explorer-dialog .ant-modal-content {
+    padding: 0;
+    border-radius: var(--wb-radius-md);
+    overflow: hidden;
+}
+
+.explorer-dialog .ant-modal-body {
+    padding: 0;
+}
+
+/* 头部高度对齐主界面栏高，标题字号与面板标题一致 */
+.explorer-dialog .ant-modal-header {
+    display: flex;
+    align-items: center;
+    height: var(--wb-bar-size);
+    margin-bottom: 0;
+    padding: 0 var(--wb-space-lg);
+}
+
+.explorer-dialog .ant-modal-title {
+    font-size: var(--wb-font-size-base);
+}
+
+/* 底栏：与内容区用同一条分隔线 */
+.explorer-dialog .ant-modal-footer {
+    margin-top: 0;
+    padding: var(--wb-space-xs) var(--wb-space-lg);
+    border-top: var(--wb-border-width) solid var(--wb-border-color);
+}
+
+/* 按钮沿用主界面控件档位，圆角 / 字号同源 */
+.explorer-dialog .ant-modal-footer .ant-btn {
+    height: var(--wb-control-lg);
+    padding-inline: var(--wb-space-lg);
+    border-radius: var(--wb-radius-md);
+    font-size: var(--wb-font-size-sm);
+}
+
+/* 弹窗主体高度：跟随视口，窄屏时收窄 */
+.explorer-dialog__body {
+    display: flex;
+    height: min(64vh, 620px);
+    min-height: calc(320px * var(--wb-scale));
+}

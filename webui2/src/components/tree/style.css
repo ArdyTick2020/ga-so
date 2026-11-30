@@ -1,0 +1,106 @@
+/*---------------------------------------------
+ * 树状结构：缩进引导线 + 展开箭头 + 文件名截断
+ *----------------------------------------------*/
+
+.tree {
+    display: flex;
+    flex-direction: column;
+    padding: var(--wb-space-xs) 0;
+    color: var(--wb-text-color);
+    font-size: var(--wb-font-size-sm);
+    user-select: none;
+}
+
+.tree-row {
+    display: flex;
+    align-items: center;
+    gap: var(--wb-space-3xs);
+    height: var(--wb-control);
+    border-radius: var(--wb-radius-sm);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color .15s;
+}
+
+.tree-row:hover {
+    background: var(--wb-hover-bg);
+}
+
+.tree-row--selected {
+    background: color-mix(in srgb, var(--wb-color-focus) 16%, var(--wb-hover-bg));
+}
+
+.tree-row--editing,
+.tree-row--draft {
+    cursor: default;
+}
+
+.tree-indent {
+    position: relative;
+    width: calc(14px * var(--wb-scale));
+    height: 100%;
+    flex-shrink: 0;
+}
+
+.tree-guide {
+    position: absolute;
+    left: 50%;
+    top: 0;
+    width: var(--wb-border-width);
+    background: var(--wb-border-color);
+}
+
+.tree-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(16px * var(--wb-scale));
+    height: calc(16px * var(--wb-scale));
+    flex-shrink: 0;
+    transition: transform .15s;
+}
+
+.tree-toggle--empty {
+    pointer-events: none;
+}
+
+.tree-spin {
+    animation: tree-rotate 1s linear infinite;
+}
+
+@keyframes tree-rotate {
+    to { transform: rotate(360deg); }
+}
+
+.tree-dot {
+    width: calc(3px * var(--wb-scale));
+    height: calc(3px * var(--wb-scale));
+    border-radius: 50%;
+    background: var(--wb-text-color-secondary);
+    flex-shrink: 0;
+}
+
+.tree-label {
+    min-width: 0;
+    overflow: hidden;
+    padding-right: var(--wb-space-sm);
+    text-overflow: ellipsis;
+}
+
+.tree-edit {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: calc(22px * var(--wb-scale));
+    padding: 0 var(--wb-space-xs);
+    border: var(--wb-border-width) solid var(--wb-color-focus);
+    border-radius: var(--wb-radius-sm);
+    background: var(--wb-page-bg);
+    color: var(--wb-text-color);
+    font: inherit;
+    outline: none;
+}
+
+.tree-edit--invalid {
+    border-color: var(--wb-color-error);
+    color: var(--wb-color-error);
+}
