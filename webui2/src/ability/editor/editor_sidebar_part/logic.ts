@@ -47,6 +47,46 @@ let draft: WorkspaceDraft | null = null
 /// 最近一次选中的节点 key：决定新建落在哪个目录
 let selectedKey = ''
 
+/// 展开状态持久化：切面板 / 重挂 / 刷新页面不丢失已展开节点
+const EXPANDED_STORAGE_PREFIX = 'ardy.workbench.tree.expanded:'
+const expandedByRoot = new Map<string, Set<string>>()
+const expandedState = onRef({ version: 0 as number })
+
+export function readExpandedKeys(targetRootKey: string): Set<string> {
+    Number(expandedState.version)
+    if (!targetRootKey) return new Set()
+    const cached = expandedByRoot.get(targetRootKey)
+    if (cached) return new Set(cached)
+    try {
+        const raw = window.localStorage.getItem(`${EXPANDED_STORAGE_PREFIX}${targetRootKey}`)
+        if (raw !== null) {
+            const parsed = JSON.parse(raw)
+            if (Array.isArray(parsed)) {
+                const next = new Set(parsed.filter((item): item is string => typeof item === 'string'))
+                expandedByRoot.set(targetRootKey, next)
+                return new Set(next)
+            }
+        }
+    } catch {
+        // 忽略损坏的本地缓存
+    }
+    const fallback = new Set([targetRootKey])
+    expandedByRoot.set(targetRootKey, fallback)
+    return new Set(fallback)
+}
+
+export function writeExpandedKeys(targetRootKey: string, keys: ReadonlySet<string>): void {
+    if (!targetRootKey) return
+    const next = new Set(keys)
+    expandedByRoot.set(targetRootKey, next)
+    try {
+        window.localStorage.setItem(`${EXPANDED_STORAGE_PREFIX}${targetRootKey}`, JSON.stringify([...next]))
+    } catch {
+        // 忽略存储配额限制
+    }
+    expandedState.version = Number(expandedState.version) + 1
+}
+
 /**
  * 读取工作区根目录：渲染期读取即建立订阅
  * @returns 根目录，未选择过为 null

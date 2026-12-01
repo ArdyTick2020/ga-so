@@ -5,7 +5,7 @@
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { message, Modal } from 'antd'
 import { useAutoRef } from '@/workbench/useAutoRef'
@@ -21,9 +21,11 @@ import {
     cancelWorkspaceCreate,
     findWorkspaceNode,
     isWorkspaceNameTaken,
+    readExpandedKeys,
     readWorkspaceDraft,
     readWorkspaceRoot,
     toTreeData,
+    writeExpandedKeys,
     writeWorkspaceSelection
 } from './logic'
 import './style.css'
@@ -77,9 +79,10 @@ function displayPath(key: string): string {
  * @returns 目录树节点
  */
 export function WorkspaceTree() {
-    /// 渲染期读取根目录与待命名行：确认新目录 / 新建 / WS 推送后自动更新
+    /// 渲染期读取根目录、持久化展开集与待命名行：确认新目录 / 新建 / WS 推送后自动更新
     const root = useAutoRef(() => readWorkspaceRoot())
     const draft = useAutoRef(() => readWorkspaceDraft())
+    const expandedKeys = useAutoRef(() => readExpandedKeys(root?.key ?? ''))
     /// 当前选中、正在重命名与正在按需加载的目录集合
     const [selectedKey, setSelectedKey] = useState('')
     const [editingKey, setEditingKey] = useState('')
@@ -90,13 +93,28 @@ export function WorkspaceTree() {
         [root, draft]
     )
 
+    // 恢复已展开但尚未懒加载的子目录（例如页面刷新后从 localStorage 还原的深层目录）
+    useEffect(() => {
+        if (!root) return
+        for (const key of expandedKeys) {
+            const node = findWorkspaceNode(key)
+            if (node && node.kind === 'folder' && node.loaded === false) {
+                void loadWorkspaceChildren(key).catch(() => [])
+            }
+        }
+    }, [root, expandedKeys])
+
     if (!root) return null
 
     /**
-     * 展开未加载目录时按需拉取子项，期间显示加载旋转态
+     * 展开目录时按需拉取子项（已加载过的目录静默重校验同步磁盘最新内容）
      */
     const handleExpand = (node: TreeNode): void => {
-        if (node.isFile || node.loaded !== false) return
+        if (node.isFile) return
+        if (node.loaded !== false) {
+            void loadWorkspaceChildren(node.key, true).catch(() => [])
+            return
+        }
         setLoadingKeys(prev => {
             const next = new Set(prev)
             next.add(node.key)
@@ -309,9 +327,11 @@ export function WorkspaceTree() {
                 key={root.key}
                 treeData={treeData}
                 selectedKey={selectedKey}
+                expandedKeys={expandedKeys}
                 editingKey={editingKey}
                 loadingKeys={loadingKeys}
                 draftValidate={name => !name.trim() || !isWorkspaceNameTaken(name)}
+                onExpandedChange={next => writeExpandedKeys(root.key, next)}
                 onCreateCommit={name => void handleCreate(name)}
                 onCreateCancel={() => cancelWorkspaceCreate()}
                 onEditCommit={(key, name) => void commitRename(key, name)}

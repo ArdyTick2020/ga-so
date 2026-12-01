@@ -88,8 +88,11 @@ const writeRightPanelWidth = (base: number): void => {
  */
 const resolveSideBudget = (): number => {
     const scale = resolveScale()
-    const viewportBase = typeof window === 'undefined' ? 1440 : window.innerWidth / scale
-    return Math.max(200, viewportBase - ACTIVITY_BAR_BASE - PANEL_GUTTER_BASE - MIN_EDITOR_BASE)
+    const viewportW = typeof window === 'undefined' ? 1440 : window.innerWidth
+    const barActual = Math.max(40, ACTIVITY_BAR_BASE * scale)
+    const minEditorActual = Math.max(240, MIN_EDITOR_BASE * scale)
+    const availableActual = Math.max(200, viewportW - barActual - PANEL_GUTTER_BASE - minEditorActual)
+    return Math.max(180, Math.floor(availableActual / scale))
 }
 
 /**
@@ -295,6 +298,7 @@ export const ContentRegistry: ContentSlotFacade.Facade = {
         if (!state.docs.length) state.visible = false
     },
     activate: activateDoc,
+    activeKey: () => state.activeKey,
     update: updateDoc,
     setVisible(visible) {
         state.visible = visible

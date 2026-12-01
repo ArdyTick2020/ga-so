@@ -332,3 +332,182 @@ export function diffInlineTokens(oldLine: string, newLine: string): InlineDiffRe
         newSpans: mergeSpans(newSpans)
     }
 }
+
+/// 单个变更块（Hunk）：用于折叠展示与跨处跳转
+export interface DiffHunk {
+    index: number
+    oldStart: number
+    oldLines: number
+    newStart: number
+    newLines: number
+    rowStart: number
+    rowEnd: number
+    header: string
+}
+
+/// 折叠态 Diff 列表项：要么是可见的对齐行，要么是可展开的省略折叠槽
+export type FoldedDiffEntry =
+    | {
+          kind: 'hunk'
+          hunk: DiffHunk
+      }
+    | {
+          kind: 'row'
+          rowIndex: number
+          hunkIndex: number
+          row: AlignedRow
+      }
+    | {
+          kind: 'gap'
+          gapId: string
+          startRow: number
+          endRow: number
+          count: number
+      }
+
+function formatHunkHeader(oldStart: number, oldLines: number, newStart: number, newLines: number): string {
+    return `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@`
+}
+
+/**
+ * 提取所有变更 Hunk（含上下 context 行，合并重叠上下文区间）
+ * @param before 原文
+ * @param after 新文
+ * @param context 每处变更前后保留的上下文行数（默认 3）
+ * @param preAligned 可选复用已计算好的 alignRows 结果
+ */
+export function extractDiffHunks(
+    before: string,
+    after: string,
+    context = 3,
+    preAligned?: AlignedRow[]
+): DiffHunk[] {
+    const rows = preAligned ?? alignRows(before, after)
+    if (!rows.length) return []
+
+    const changedIndices: number[] = []
+    for (let idx = 0; idx < rows.length; idx += 1) {
+        if (rows[idx].kind !== 'equal') changedIndices.push(idx)
+    }
+    if (!changedIndices.length) return []
+
+    const ctx = Math.max(0, Math.floor(context))
+    const ranges: Array<{ start: number; end: number }> = []
+    for (const idx of changedIndices) {
+        const start = Math.max(0, idx - ctx)
+        const end = Math.min(rows.length - 1, idx + ctx)
+        const prev = ranges[ranges.length - 1]
+        if (prev && start <= prev.end + 1) {
+            prev.end = Math.max(prev.end, end)
+        } else {
+            ranges.push({ start, end })
+        }
+    }
+
+    return ranges.map((range, index) => {
+        let oldStart = 0
+        let newStart = 0
+        let oldLines = 0
+        let newLines = 0
+        for (let i = range.start; i <= range.end; i += 1) {
+            const row = rows[i]
+            if (row.left) {
+                if (!oldStart) oldStart = row.left.no
+                oldLines += 1
+            }
+            if (row.right) {
+                if (!newStart) newStart = row.right.no
+                newLines += 1
+            }
+        }
+        return {
+            index,
+            oldStart: oldStart || 1,
+            oldLines,
+            newStart: newStart || 1,
+            newLines,
+            rowStart: range.start,
+            rowEnd: range.end,
+            header: formatHunkHeader(oldStart || 1, oldLines, newStart || 1, newLines)
+        }
+    })
+}
+
+/**
+ * 生成 SourceTree 风格的折叠 Diff 视图条目：
+ * - 仅显示变更 hunk 及前后 context 行
+ * - 连续未修改区域以 `gap` 条目折叠，支持按 gapId 单独展开
+ * - 无差异时回退保留上下文行
+ */
+export function alignRowsFolded(
+    before: string,
+    after: string,
+    options?: { context?: number; expandedGaps?: ReadonlySet<string> }
+): {
+    rows: AlignedRow[]
+    hunks: DiffHunk[]
+    entries: FoldedDiffEntry[]
+} {
+    const context = options?.context ?? 3
+    const expandedGaps = options?.expandedGaps
+    const rows = alignRows(before, after)
+    const hunks = extractDiffHunks(before, after, context, rows)
+
+    if (!rows.length) {
+        return { rows, hunks, entries: [] }
+    }
+
+    if (!hunks.length) {
+        return {
+            rows,
+            hunks,
+            entries: rows.map((row, rowIndex) => ({
+                kind: 'row' as const,
+                rowIndex,
+                hunkIndex: -1,
+                row
+            }))
+        }
+    }
+
+    const entries: FoldedDiffEntry[] = []
+    let cursor = 0
+
+    const pushGapOrRows = (startRow: number, endRow: number): void => {
+        if (endRow < startRow) return
+        const count = endRow - startRow + 1
+        // 仅省略 1~2 行时直接展示比折叠按钮更简洁
+        if (count <= 2) {
+            for (let r = startRow; r <= endRow; r += 1) {
+                entries.push({ kind: 'row', rowIndex: r, hunkIndex: -1, row: rows[r] })
+            }
+            return
+        }
+        const gapId = `gap:${startRow}-${endRow}`
+        if (expandedGaps?.has(gapId)) {
+            for (let r = startRow; r <= endRow; r += 1) {
+                entries.push({ kind: 'row', rowIndex: r, hunkIndex: -1, row: rows[r] })
+            }
+            return
+        }
+        entries.push({ kind: 'gap', gapId, startRow, endRow, count })
+    }
+
+    for (const hunk of hunks) {
+        if (cursor < hunk.rowStart) {
+            pushGapOrRows(cursor, hunk.rowStart - 1)
+        }
+        entries.push({ kind: 'hunk', hunk })
+        for (let r = hunk.rowStart; r <= hunk.rowEnd; r += 1) {
+            entries.push({ kind: 'row', rowIndex: r, hunkIndex: hunk.index, row: rows[r] })
+        }
+        cursor = hunk.rowEnd + 1
+    }
+
+    if (cursor <= rows.length - 1) {
+        pushGapOrRows(cursor, rows.length - 1)
+    }
+
+    return { rows, hunks, entries }
+}
+

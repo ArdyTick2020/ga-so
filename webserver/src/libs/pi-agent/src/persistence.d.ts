@@ -21,7 +21,7 @@ export declare class SessionStore {
     /** 按文件名或序号回滚，返回恢复出的消息列表 */
     rollback(snapshotRef: string | number): AgentMessage[];
     private prune;
-    /** 导出为 Markdown 文本 */
+    /** 导出为安全规范的 Markdown 文本（兼容超长内容、嵌套代码块、工具输出与错误信息） */
     exportMarkdown(messages: AgentMessage[]): string;
     /** 导出到指定 md 文件 */
     exportToFile(messages: AgentMessage[], outPath: string): void;

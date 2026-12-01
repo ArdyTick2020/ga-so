@@ -87,41 +87,57 @@ function draftAncestors(nodes: TreeNode[], trail: string[] = []): string[] {
  * @returns 模板所需的展开、选中状态与交互方法
  */
 export function useTreeState(props: TreeProps) {
-    const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => initExpandedKeys(props.treeData))
+    const [innerExpandedKeys, setInnerExpandedKeys] = useState<Set<string>>(() => initExpandedKeys(props.treeData))
     const [selectedKey, setSelectedKey] = useState<string>(props.selectedKey ?? '')
+    const controlledExpanded = props.expandedKeys
+    const expandedKeys = controlledExpanded ?? innerExpandedKeys
 
     // 受控选中：外部变化时同步内部选中态
     useEffect(() => {
         setSelectedKey(props.selectedKey ?? '')
     }, [props.selectedKey])
 
+    const applyExpandedKeys = (updater: (prev: ReadonlySet<string>) => Set<string>): void => {
+        if (controlledExpanded) {
+            const next = updater(controlledExpanded)
+            props.onExpandedChange?.(next)
+            return
+        }
+        setInnerExpandedKeys(prev => {
+            const next = updater(prev)
+            props.onExpandedChange?.(next)
+            return next
+        })
+    }
+
     // 待命名行落在已折叠目录下时自动展开祖先，确保输入框可见
     useEffect(() => {
         const ancestors = draftAncestors(props.treeData)
         if (!ancestors.length) return
-        setExpandedKeys(prev => {
-            const missing = ancestors.filter(key => !prev.has(key))
-            if (!missing.length) return prev
+        const missing = ancestors.filter(key => !expandedKeys.has(key))
+        if (!missing.length) return
+        applyExpandedKeys(prev => {
             const next = new Set(prev)
             for (const key of missing) next.add(key)
             return next
         })
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [props.treeData])
 
     /**
-     * 切换展开状态并按需触发懒加载
+     * 切换展开状态并按需触发懒加载 / 刷新
      * @param node 被点击的目录节点
      */
     const toggleExpand = (node: TreeNode): void => {
         const expanding = !expandedKeys.has(node.key)
-        setExpandedKeys(prev => {
+        applyExpandedKeys(prev => {
             const next = new Set(prev)
             if (next.has(node.key)) next.delete(node.key)
             else next.add(node.key)
             return next
         })
         props.onToggle?.(node.key)
-        if (expanding && node.loaded === false) {
+        if (expanding) {
             props.onExpand?.(node)
         }
     }

@@ -84,7 +84,11 @@ function parentKeyOf(key: string): string {
 /**
  * 把新拉到的目录树与本地已展开/已加载的深层目录合并，避免刷新后展开态闪烁回退
  */
-function mergePreservedSubtrees(freshNode: WorkspaceApi.Node, prevMap: Map<string, WorkspaceApi.Node>): void {
+function mergePreservedSubtrees(
+    freshNode: WorkspaceApi.Node,
+    prevMap: Map<string, WorkspaceApi.Node>,
+    preservedLoadedDirs?: Set<string>
+): void {
     if (freshNode.kind !== 'folder') return
     const prev = prevMap.get(freshNode.key)
     if (!freshNode.loaded && prev?.loaded) {
@@ -92,11 +96,12 @@ function mergePreservedSubtrees(freshNode: WorkspaceApi.Node, prevMap: Map<strin
         freshNode.loaded = true
         freshNode.hasChildren = (prev.children?.length ?? 0) > 0
         freshNode.hasSubdirs = prev.children?.some(c => c.kind === 'folder') ?? false
+        preservedLoadedDirs?.add(freshNode.key)
         return
     }
     if (freshNode.children?.length) {
         for (const child of freshNode.children) {
-            mergePreservedSubtrees(child, prevMap)
+            mergePreservedSubtrees(child, prevMap, preservedLoadedDirs)
         }
     }
 }
@@ -295,7 +300,7 @@ export async function loadWorkspaceChildren(key: string, force = false): Promise
 }
 
 /**
- * 重新拉取工作区浅层树：合并并发请求，保留已展开深层子目录状态，完成后通知订阅
+ * 重新拉取工作区浅层树：合并并发请求，保留已展开深层子目录状态并同步最新内容，完成后通知订阅
  */
 export async function refreshWorkspace(depth = 2): Promise<void> {
     if (loading) {
@@ -304,12 +309,13 @@ export async function refreshWorkspace(depth = 2): Promise<void> {
     }
     loading = true
     bump()
+    const preservedLoadedDirs = new Set<string>()
     try {
         const next = await get<WorkspaceApi.Workspace>('/workspace', {
             params: { depth }
         })
         const prevMap = new Map(nodeIndex)
-        mergePreservedSubtrees(next.tree, prevMap)
+        mergePreservedSubtrees(next.tree, prevMap, preservedLoadedDirs)
         workspace = next
         error = ''
         resolvedFileCache.clear()
@@ -323,6 +329,8 @@ export async function refreshWorkspace(depth = 2): Promise<void> {
         if (refreshPending) {
             refreshPending = false
             void refreshWorkspace(depth)
+        } else if (preservedLoadedDirs.size > 0) {
+            void Promise.all([...preservedLoadedDirs].map(dir => loadWorkspaceChildren(dir, true).catch(() => [])))
         }
     }
 }
@@ -343,7 +351,13 @@ async function handleWatchEvent(event: WorkspaceApi.WorkspaceChangeEvent): Promi
     const dirsToReload = new Set<string>()
     let dirtyIndex = false
 
-    for (const dir of event.dirs) {
+    const candidateDirs = new Set<string>(event.dirs)
+    for (const file of event.files) {
+        const parent = parentKeyOf(file)
+        if (parent) candidateDirs.add(parent)
+    }
+
+    for (const dir of candidateDirs) {
         let cur: string | undefined = dir
         let hitLoaded = false
         while (cur) {
@@ -375,11 +389,21 @@ async function handleWatchEvent(event: WorkspaceApi.WorkspaceChangeEvent): Promi
 }
 
 /**
- * 建立工作区磁盘实时监听 WebSocket 连接：自动重连，保障桌面与 Web 视图实时一致
+ * 建立工作区磁盘实时监听 WebSocket 连接：自动重连 + 窗口聚焦重同步，保障桌面与 Web 视图实时一致
  */
 export function connectWorkspaceWatch(): void {
     if (watchStarted) return
     watchStarted = true
+
+    let hasConnectedOnce = false
+    let lastFocusSyncAt = 0
+
+    const syncOnResume = () => {
+        const now = Date.now()
+        if (now - lastFocusSyncAt < 2000) return
+        lastFocusSyncAt = now
+        if (workspace) void refreshWorkspace()
+    }
 
     const connect = () => {
         if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return
@@ -396,6 +420,10 @@ export function connectWorkspaceWatch(): void {
 
         ws.onopen = () => {
             watchBackoffMs = 1000
+            if (hasConnectedOnce && workspace) {
+                void refreshWorkspace()
+            }
+            hasConnectedOnce = true
         }
 
         ws.onmessage = (msgEvent) => {
@@ -431,6 +459,13 @@ export function connectWorkspaceWatch(): void {
             watchReconnectTimer = null
             connect()
         }, delay)
+    }
+
+    if (typeof window !== 'undefined') {
+        window.addEventListener('focus', syncOnResume)
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') syncOnResume()
+        })
     }
 
     connect()

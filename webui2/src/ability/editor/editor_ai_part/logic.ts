@@ -49,6 +49,7 @@ import type {
     AiModelOption,
     AiSearchHit,
     AiSelectionRef,
+    AiTaskCheckpoint,
     AiTool,
     ChangeStatus
 } from './declare'
@@ -76,9 +77,12 @@ interface AiState {
     mode: AiMode
     connected: boolean
     error: string
+    statusNotice: string
     confirm: string
+    checkpoint: AiTaskCheckpoint | null
     model: string
     modelId: string
+    modelConfigId: string
     availableModels: AiModelOption[]
     thinkingLevel: string
     references: AiFileRef[]
@@ -118,11 +122,20 @@ interface SerializedMessage {
 interface AgentState {
     model?: string
     modelId?: string
+    configId?: string
     availableModels?: AiModelOption[]
     thinkingLevel?: string
     busy?: boolean
     cwd?: string
     vision?: boolean
+    taskCheckpoint?: {
+        taskId?: string
+        goal?: string
+        status?: AiTaskCheckpoint['status']
+        interruptReason?: string
+        completedSteps?: unknown[]
+        updatedAt?: number
+    } | null
     messages?: SerializedMessage[]
 }
 
@@ -139,10 +152,18 @@ interface EventPayload {
     messages?: SerializedMessage[]
     model?: string
     modelId?: string
+    configId?: string
     thinkingLevel?: string
     availableModels?: AiModelOption[]
     vision?: boolean
     message?: string
+    attempt?: number
+    maxAttempts?: number
+    delayMs?: number
+    errorMessage?: string
+    reason?: string
+    attempts?: number
+    checkpoint?: AgentState['taskCheckpoint']
 }
 
 /// 欢迎语：仅在对话为空时展示
@@ -176,9 +197,12 @@ const state = (onRef<AiState>({
     mode: restoreMode(),
     connected: false,
     error: '',
+    statusNotice: '',
     confirm: '',
+    checkpoint: null,
     model: '',
     modelId: '',
+    modelConfigId: '',
     availableModels: [],
     thinkingLevel: 'off',
     references: [],
@@ -586,13 +610,27 @@ function setCardStatus(messageId: string, path: string, status: ChangeStatus): v
  * 把服务端状态写进面板：首次启动自动恢复完整历史消息
  * @param info /api/agent/state 返回值
  */
+function toCheckpointView(raw: AgentState['taskCheckpoint'] | undefined): AiTaskCheckpoint | null {
+    if (!raw || !raw.taskId || !raw.status) return null
+    return {
+        taskId: raw.taskId,
+        goal: String(raw.goal ?? ''),
+        status: raw.status,
+        interruptReason: raw.interruptReason,
+        completedStepsCount: Array.isArray(raw.completedSteps) ? raw.completedSteps.length : 0,
+        updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now()
+    }
+}
+
 function applyState(info: AgentState): void {
     if (typeof info.model === 'string') state.model = info.model
     if (typeof info.modelId === 'string') state.modelId = info.modelId
+    if (typeof info.configId === 'string') state.modelConfigId = info.configId
     if (Array.isArray(info.availableModels)) state.availableModels = info.availableModels
     if (typeof info.thinkingLevel === 'string') state.thinkingLevel = info.thinkingLevel
     if (typeof info.cwd === 'string') state.cwd = info.cwd
     if (typeof info.vision === 'boolean') state.vision = info.vision
+    if (info.taskCheckpoint !== undefined) state.checkpoint = toCheckpointView(info.taskCheckpoint)
     state.busy = !!info.busy
     if (!baseReady) {
         const serverMsgs = Array.isArray(info.messages) ? info.messages : []
@@ -745,6 +783,7 @@ function onTurnStart(): void {
         state.busy = true
         state.sending = true
         state.error = ''
+        state.statusNotice = ''
         ensureActive().streaming = true
         bump()
     })
@@ -755,6 +794,7 @@ function onDelta(payload: EventPayload): void {
     const text = typeof payload.text === 'string' ? payload.text : ''
     if (!text) return
     enqueue(() => {
+        state.statusNotice = ''
         const message = ensureActive()
         message.content += text
         message.streaming = true
@@ -767,6 +807,7 @@ function onThinking(payload: EventPayload): void {
     const text = typeof payload.text === 'string' ? payload.text : ''
     if (!text) return
     enqueue(() => {
+        state.statusNotice = ''
         const message = ensureActive()
         message.thinking = (message.thinking ?? '') + text
         message.streaming = true
@@ -835,18 +876,20 @@ function onToolEnd(payload: EventPayload): void {
     })
 }
 
-/// 处理 turn_end：把服务端序号同步到本地用户消息
+/// 处理 turn_end：把服务端序号与检查点同步到本地消息
 function onTurnEnd(payload: EventPayload): void {
-    if (!Array.isArray(payload.messages)) return
     enqueue(() => {
-        syncSeq(payload.messages ?? [])
+        if (Array.isArray(payload.messages)) syncSeq(payload.messages)
+        if (payload.checkpoint !== undefined) state.checkpoint = toCheckpointView(payload.checkpoint)
         bump()
     })
 }
 
 /// 处理 agent_end：收尾本轮
-function onAgentEnd(): void {
+function onAgentEnd(payload?: EventPayload): void {
     enqueue(async () => {
+        state.statusNotice = ''
+        if (payload?.checkpoint !== undefined) state.checkpoint = toCheckpointView(payload.checkpoint)
         const message = state.messages.find(item => item.id === activeAssistant)
         if (message) message.streaming = false
         bump()
@@ -866,7 +909,9 @@ function onAgentEnd(): void {
 function onAgentError(payload: EventPayload): void {
     const text = String(payload.message ?? '模型调用失败')
     enqueue(async () => {
+        state.statusNotice = ''
         state.error = text
+        if (payload.checkpoint !== undefined) state.checkpoint = toCheckpointView(payload.checkpoint)
         const message = state.messages.find(item => item.id === activeAssistant)
         if (message) {
             message.streaming = false
@@ -889,6 +934,7 @@ function onAgentError(payload: EventPayload): void {
 function onModelChanged(payload: EventPayload): void {
     if (typeof payload.model === 'string') state.model = payload.model
     if (typeof payload.modelId === 'string') state.modelId = payload.modelId
+    if (typeof payload.configId === 'string') state.modelConfigId = payload.configId
     if (typeof payload.thinkingLevel === 'string') state.thinkingLevel = payload.thinkingLevel
     if (typeof payload.vision === 'boolean') state.vision = payload.vision
     bump()
@@ -897,7 +943,44 @@ function onModelChanged(payload: EventPayload): void {
 /// 处理 models_changed
 function onModelsChanged(payload: EventPayload): void {
     if (Array.isArray(payload.availableModels)) state.availableModels = payload.availableModels
+    if (typeof payload.model === 'string') state.model = payload.model
+    if (typeof payload.modelId === 'string') state.modelId = payload.modelId
+    if (typeof payload.configId === 'string') state.modelConfigId = payload.configId
     bump()
+}
+
+/// 处理 stream_retry：网络抖动 / 断流自动重连提示
+function onStreamRetry(payload: EventPayload): void {
+    const attempt = Number(payload.attempt ?? 1)
+    const max = Number(payload.maxAttempts ?? 3)
+    state.statusNotice = `连接波动，正在自动重试 (${attempt}/${max})…`
+    bump()
+}
+
+/// 处理 reasonix_recovering：Reasonix 检测到停滞/循环后的自动纠偏提示
+function onReasonixRecovering(payload: EventPayload): void {
+    const attempt = Number(payload.attempt ?? 1)
+    const max = Number(payload.maxAttempts ?? 2)
+    const reason = payload.reason ? ` (${payload.reason})` : ''
+    state.statusNotice = `检测到输出循环或卡顿${reason}，正在自动纠偏恢复 (${attempt}/${max})…`
+    bump()
+}
+
+/// 处理 reasonix_halted：自动纠偏达到上限，暂停执行等待用户确认继续或更换策略
+function onReasonixHalted(payload: EventPayload): void {
+    state.statusNotice = ''
+    if (payload.checkpoint !== undefined) state.checkpoint = toCheckpointView(payload.checkpoint)
+    const reason = payload.reason ? `（${payload.reason}）` : ''
+    state.error = `已触发死循环保护${reason}，自动重试已停止；你可以点击「继续执行」或调整提示词`
+    bump()
+}
+
+/// 处理 task_checkpoint：实时同步中断恢复检查点
+function onTaskCheckpoint(payload: EventPayload): void {
+    if (payload.checkpoint !== undefined) {
+        state.checkpoint = toCheckpointView(payload.checkpoint)
+        bump()
+    }
 }
 
 /// 处理 mode_changed：后端切换后同步本地开关
@@ -960,6 +1043,10 @@ export function connectAgent(): void {
     listen('turn_start', onTurnStart)
     listen('delta', onDelta)
     listen('thinking_delta', onThinking)
+    listen('stream_retry', onStreamRetry)
+    listen('reasonix_recovering', onReasonixRecovering)
+    listen('reasonix_halted', onReasonixHalted)
+    listen('task_checkpoint', onTaskCheckpoint)
     listen('tool_start', onToolStart)
     listen('tool_end', onToolEnd)
     listen('turn_end', onTurnEnd)
@@ -972,23 +1059,23 @@ export function connectAgent(): void {
 }
 
 /**
- * 组装发给模型的提示词：引用只给路径，代码片段给代码块；图片路径由服务端统一追加避免重复
- * @param text 用户输入
- * @param refs 文件 / 目录引用
- * @param selections 代码片段引用
- * @returns 完整提示词（永远非空）
+ * 组装外部依赖上下文：只作为结构化 deps 传递给后端瞬态上下文，绝不混入用户输入正文
  */
-function buildPrompt(text: string, refs: AiFileRef[], selections: AiSelectionRef[]): string {
-    const parts: string[] = []
-    if (refs.length) {
-        parts.push(`请参考以下${refs.some(item => item.kind === 'folder') ? '文件与目录' : '文件'}（需要时用 read 工具读取）：\n${refs.map(item => `- ${refPromptPath(item.path)}${item.kind === 'folder' ? '/' : ''}`).join('\n')}`)
+function buildDepsPayload(refs: AiFileRef[], selections: AiSelectionRef[]) {
+    return {
+        refs: refs.map(item => ({
+            path: refPromptPath(item.path),
+            name: item.name,
+            kind: item.kind
+        })),
+        selections: selections.map(item => ({
+            path: refPromptPath(item.path),
+            name: item.name,
+            from: item.from,
+            to: item.to,
+            code: item.code
+        }))
     }
-    if (selections.length) {
-        parts.push(`用户框选了以下代码：\n${selections.map(item => `\`\`\`${item.name.split('.').pop() ?? ''}\n// ${refPromptPath(item.path)}:${item.from}-${item.to}\n${item.code}\n\`\`\``).join('\n')}`)
-    }
-    const clean = text.trim()
-    parts.push(clean || '请查看我附加的上下文内容（文件、代码片段或图片），并给出说明或处理。')
-    return parts.join('\n\n')
 }
 
 /**
@@ -1002,6 +1089,7 @@ function stripWelcome(): void {
 
 /**
  * 发送消息：交给 pi-agent，回复通过 SSE 流式回来；支持纯附件/纯图片发送
+ * 用户正文与外部引用依赖严格分离（text 为纯净输入，deps 走独立字段）
  * @param message 用户输入
  */
 export async function sendMessage(message: string): Promise<void> {
@@ -1010,25 +1098,27 @@ export async function sendMessage(message: string): Promise<void> {
     const selections = [...state.selections]
     const images = [...state.images]
     if ((!text && !refs.length && !selections.length && !images.length) || state.sending || state.busy) return
-    const prompt = buildPrompt(text, refs, selections)
-    const displayText = text || (images.length ? `已发送 ${images.length} 张图片` : '请查看附加的上下文')
+    const cleanText = text || (images.length ? `已发送 ${images.length} 张图片` : '请查看附加的上下文内容并处理。')
+    const deps = buildDepsPayload(refs, selections)
 
     connectAgent()
     await ensureState()
     stripWelcome()
     resetCapture()
-    pushUser(displayText, { refs, selections, images, rawPrompt: prompt })
+    pushUser(cleanText, { refs, selections, images, rawPrompt: cleanText })
     state.references = []
     state.selections = []
     state.images = []
     startAssistant()
     state.sending = true
     state.error = ''
+    state.statusNotice = ''
     bump()
 
     try {
         await post('/agent/prompt', {
-            text: prompt,
+            text: cleanText,
+            deps,
             mode: state.mode,
             imagePaths: images.map(item => item.path),
             // 视觉模型才带二进制；纯文本模型由后端降级为路径说明，避免无谓的大请求
@@ -1042,6 +1132,36 @@ export async function sendMessage(message: string): Promise<void> {
     } catch (error) {
         failRun(error)
     }
+}
+
+/**
+ * 续接被中断的未完成任务：基于服务端 TaskCheckpoint 恢复进度，不再重复已完成步骤
+ */
+export async function continueTask(hint?: string): Promise<void> {
+    if (state.sending || state.busy) return
+    connectAgent()
+    await ensureState()
+    stripWelcome()
+    resetCapture()
+    startAssistant()
+    state.sending = true
+    state.error = ''
+    state.statusNotice = '正在恢复中断任务进度…'
+    bump()
+
+    try {
+        await post('/agent/continue', {
+            text: hint?.trim() || '继续执行未完成的任务',
+            mode: state.mode
+        })
+    } catch (error) {
+        failRun(error)
+    }
+}
+
+export function dismissCheckpoint(): void {
+    state.checkpoint = null
+    bump()
 }
 
 /**
@@ -1221,7 +1341,8 @@ export async function regenerateMessage(messageId: string): Promise<void> {
     await ensureState()
     const user = state.messages[userIndex]
     const seq = typeof user.seq === 'number' ? user.seq : 0
-    const promptText = user.rawPrompt || buildPrompt(user.content, user.refs ?? [], user.selections ?? [])
+    const cleanText = (user.rawPrompt || user.content).trim()
+    const deps = buildDepsPayload(user.refs ?? [], user.selections ?? [])
     const images = user.images ?? []
     dropCards(state.messages.slice(userIndex + 1))
     state.messages.splice(userIndex + 1)
@@ -1229,11 +1350,13 @@ export async function regenerateMessage(messageId: string): Promise<void> {
     startAssistant()
     state.sending = true
     state.error = ''
+    state.statusNotice = ''
     bump()
     try {
         await post('/agent/rewind', {
             seq,
-            text: promptText,
+            text: cleanText,
+            deps,
             mode: state.mode,
             imagePaths: images.map(item => item.path),
             images: state.vision
@@ -1266,22 +1389,24 @@ export async function regenerateEdited(messageId: string, content: string): Prom
 
     await ensureState()
     const seq = typeof user.seq === 'number' ? user.seq : 0
-    const promptText = buildPrompt(text, user.refs ?? [], user.selections ?? [])
+    const deps = buildDepsPayload(user.refs ?? [], user.selections ?? [])
     const images = user.images ?? []
     dropCards(state.messages.slice(index + 1))
     state.messages.splice(index + 1)
     user.content = text
-    user.rawPrompt = promptText
+    user.rawPrompt = text
     user.ts = Date.now()
     resetCapture()
     startAssistant()
     state.sending = true
     state.error = ''
+    state.statusNotice = ''
     bump()
     try {
         await post('/agent/rewind', {
             seq,
-            text: promptText,
+            text,
+            deps,
             mode: state.mode,
             imagePaths: images.map(item => item.path),
             images: state.vision
@@ -1619,6 +1744,14 @@ export async function openAiFileLocation(
     return openFileAtLocation(rawPath, startLine, endLine)
 }
 
+function fenceForText(text: string): string {
+    let maxRun = 2
+    for (const match of text.matchAll(/`+/g)) {
+        if (match[0].length > maxRun) maxRun = match[0].length
+    }
+    return '`'.repeat(Math.max(3, maxRun + 1))
+}
+
 function buildLocalChatMarkdown(): string {
     const lines: string[] = [
         '# AI 助手对话记录',
@@ -1638,7 +1771,8 @@ function buildLocalChatMarkdown(): string {
             lines.push(`引用代码片段：${msg.selections.map(s => `\`${s.path}:${s.from}-${s.to}\``).join('、')}`, '')
         }
         if (msg.thinking) {
-            lines.push(`<details><summary>思考过程</summary>\n\n${msg.thinking}\n\n</details>`, '')
+            const fence = fenceForText(msg.thinking)
+            lines.push(`<details>\n<summary>思考过程</summary>\n\n${fence}text\n${msg.thinking.trim()}\n${fence}\n\n</details>`, '')
         }
         if (msg.tools?.length) {
             lines.push(msg.tools.map(t => `- 工具 \`${t.name}\` ${t.summary ? `(${t.summary})` : ''} [${t.status}]`).join('\n'), '')
@@ -1657,26 +1791,31 @@ function triggerFileDownload(filename: string, content: string, mimeType: string
     const anchor = document.createElement('a')
     anchor.href = url
     anchor.download = filename
+    anchor.style.display = 'none'
     document.body.appendChild(anchor)
     anchor.click()
     document.body.removeChild(anchor)
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
 /**
  * 导出对话历史为 Markdown 或 JSON 文件：优先复用本地富上下文（含引用胶囊与卡片），并同步回退后端导出
  */
 export async function exportChatHistory(format: 'md' | 'json' = 'md'): Promise<boolean> {
-    await ensureState()
+    if (!baseReady) {
+        await ensureState().catch(() => undefined)
+    }
     const realMessages = state.messages.filter(m => !m.isWelcome)
     let serverData: { markdown?: string; messages?: unknown[] } | null = null
-    try {
-        serverData = await get<{ markdown?: string; messages?: unknown[] }>('/agent/export')
-    } catch {
-        serverData = null
+    if (!realMessages.length || format === 'json') {
+        try {
+            serverData = await get<{ markdown?: string; messages?: unknown[] }>('/agent/export')
+        } catch {
+            serverData = null
+        }
     }
 
-    if (!realMessages.length && !serverData?.messages?.length) {
+    if (!realMessages.length && !serverData?.messages?.length && !serverData?.markdown) {
         return false
     }
 
@@ -1696,6 +1835,7 @@ export async function exportChatHistory(format: 'md' | 'json' = 'md'): Promise<b
     }
 
     const md = realMessages.length ? buildLocalChatMarkdown() : (serverData?.markdown || '')
+    if (!md.trim()) return false
     triggerFileDownload(`ai-chat-${stamp}.md`, md, 'text/markdown;charset=utf-8')
     return true
 }
@@ -1760,22 +1900,31 @@ export function discardAllChanges(): number {
 }
 
 /**
- * 切换大模型或思考等级
- * @param modelId 目标模型 id，可只切等级
+ * 切换大模型或思考等级：通过 configId 精准区分同名同 id 的自定义模型配置
+ * @param modelSelection 目标 configId 或模型 id，可只切等级
  * @param thinkingLevel 思考等级
  */
-export async function setModel(modelId?: string, thinkingLevel?: string): Promise<void> {
+export async function setModel(modelSelection?: string, thinkingLevel?: string): Promise<void> {
     try {
-        await post('/agent/model', { modelId, thinkingLevel })
-        if (modelId) {
-            state.modelId = modelId
-            const found = state.availableModels.find(item => item.id === modelId)
+        const found = modelSelection
+            ? (state.availableModels.find(item => item.configId && item.configId === modelSelection)
+                ?? state.availableModels.find(item => item.id === modelSelection))
+            : undefined
+        const res = await post<{ ok?: boolean; modelId?: string; configId?: string; thinkingLevel?: string }>('/agent/model', {
+            configId: found?.configId ?? modelSelection,
+            provider: found?.provider,
+            modelId: found?.id ?? modelSelection,
+            thinkingLevel
+        })
+        if (found || modelSelection) {
+            state.modelId = res.modelId ?? found?.id ?? modelSelection ?? state.modelId
+            state.modelConfigId = res.configId ?? found?.configId ?? modelSelection ?? state.modelConfigId
             if (found) {
                 state.model = found.name
                 if (typeof found.vision === 'boolean') state.vision = found.vision
             }
         }
-        if (thinkingLevel) state.thinkingLevel = thinkingLevel
+        if (thinkingLevel) state.thinkingLevel = res.thinkingLevel ?? thinkingLevel
         bump()
     } catch (error) {
         state.error = error instanceof Error ? error.message : '切换模型失败'
@@ -1882,9 +2031,12 @@ export function readAiChat(): AiChatView {
         mode: state.mode,
         connected: state.connected,
         error: state.error,
+        statusNotice: state.statusNotice,
         confirm: state.confirm,
+        checkpoint: state.checkpoint,
         model: state.model,
         modelId: state.modelId,
+        modelConfigId: state.modelConfigId,
         availableModels: state.availableModels,
         thinkingLevel: state.thinkingLevel,
         vision: state.vision,

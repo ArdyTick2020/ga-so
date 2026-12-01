@@ -60,6 +60,7 @@ export interface TreeNode {
 export interface TreeProps {
     treeData: TreeNode[]
     selectedKey?: string
+    expandedKeys?: ReadonlySet<string>
     editingKey?: string
     loadingKeys?: ReadonlySet<string>
     maxDepth?: number
@@ -70,6 +71,7 @@ export interface TreeProps {
     className?: string
     onSelect?: (key: string) => void
     onToggle?: (key: string) => void
+    onExpandedChange?: (keys: Set<string>) => void
     onExpand?: (node: TreeNode) => void
     onDoubleClick?: (node: TreeNode) => void
     onEditCommit?: (key: string, name: string) => void

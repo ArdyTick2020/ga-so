@@ -35,11 +35,28 @@
 /* 目录区：底色比正文略深，超出滚动 */
 .settings-dialog .settings-panel__catalog {
     flex-shrink: 0;
-    min-width: 0;
+    min-width: 150px;
+    max-width: 42%;
     overflow: auto;
     padding: calc(8px * var(--wb-scale)) calc(6px * var(--wb-scale));
     background: color-mix(in srgb, var(--wb-text-color) 3%, transparent);
     border-right: var(--wb-border-width) solid var(--wb-border-color);
+}
+
+@media (max-width: 680px) {
+    .settings-dialog .settings-panel {
+        flex-direction: column;
+    }
+    .settings-dialog .settings-panel__catalog {
+        width: 100% !important;
+        max-width: 100%;
+        max-height: 160px;
+        border-right: none;
+        border-bottom: var(--wb-border-width) solid var(--wb-border-color);
+    }
+    .settings-dialog .settings-panel__resizer {
+        display: none;
+    }
 }
 
 /* 默认目录树的行内边距，让文字不贴边 */

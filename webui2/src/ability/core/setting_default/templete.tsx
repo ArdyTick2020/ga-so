@@ -1,25 +1,42 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description 公共设置-模型配置渲染：默认模型、思考等级与自定义模型管理
+ * @description 公共设置渲染：模型配置（configId 解耦）、动态 Prompt 模板、三分类日志管理与外观
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Button, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Spin, Switch, Tag, message } from 'antd'
+import { Button, Checkbox, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Spin, Switch, Tag, message } from 'antd'
+import type { TextAreaRef } from 'antd/es/input/TextArea'
 import { useAutoRef } from '@/workbench/useAutoRef'
 import { readTheme, setTheme } from '@/ability/core/theme'
 import type { ThemeMode } from '@/ability/core/theme'
 import { CUSTOM_MODEL_LIMITS, MODEL_SETTING_ITEM_ID, THINKING_LEVEL_OPTIONS } from './declare'
-import type { CustomModelEntry, CustomModelFormValues, ThinkingLevel } from './declare'
+import type {
+    CustomModelEntry,
+    CustomModelFormValues,
+    LogCategoryGroup,
+    LogCategoryKey,
+    LogPreviewData,
+    PromptTemplateSnapshot,
+    ThinkingLevel
+} from './declare'
 import {
     createCustomModel,
     deleteCustomModel,
+    deleteLogFiles,
+    downloadSingleLogFile,
+    exportLogsZip,
+    fetchLogCategories,
+    fetchPromptTemplate,
     isModelConfigLoading,
+    previewLogFile,
     readModelConfig,
     readModelConfigError,
     refreshModelConfig,
+    resetPromptTemplate,
+    savePromptTemplate,
     selectModel,
     selectThinkingLevel,
     updateCustomModel
@@ -34,7 +51,6 @@ interface SettingRowProps {
     control: ReactNode
 }
 
-/// 空白表单：新增自定义模型时的初值
 function emptyForm(): CustomModelFormValues {
     return {
         id: '',
@@ -48,11 +64,6 @@ function emptyForm(): CustomModelFormValues {
     }
 }
 
-/**
- * 把已有条目回填到表单：编辑时复用同一套控件
- * @param entry 自定义模型
- * @returns 表单值
- */
 function toForm(entry: CustomModelEntry): CustomModelFormValues {
     return {
         id: entry.id,
@@ -66,11 +77,6 @@ function toForm(entry: CustomModelEntry): CustomModelFormValues {
     }
 }
 
-/**
- * 校验表单：与 pi-agent 的规则保持一致
- * @param form 表单值
- * @returns 错误信息，通过时为空串
- */
 function validateForm(form: CustomModelFormValues): string {
     const id = form.id.trim()
     if (!id) return '模型 ID 不能为空'
@@ -79,11 +85,12 @@ function validateForm(form: CustomModelFormValues): string {
     return ''
 }
 
-/**
- * 设置项行：左侧名称与说明，右侧控件
- * @param props 行标题、说明、DOM 标识与控件
- * @returns 行节点
- */
+function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
 function SettingRow({ itemId, label, description, control }: SettingRowProps) {
     return (
         <div className="model-settings__row" data-setting-id={itemId} tabIndex={-1}>
@@ -97,8 +104,7 @@ function SettingRow({ itemId, label, description, control }: SettingRowProps) {
 }
 
 /**
- * 模型配置内容页：读取 agent 状态，切换即时生效，自定义模型直接增删改
- * @returns 设置内容节点
+ * 模型配置内容页：读取 agent 状态，使用 configId 区分同名多配置自定义模型
  */
 export function ModelSettingsTemplete() {
     const config = useAutoRef(() => readModelConfig())
@@ -106,11 +112,10 @@ export function ModelSettingsTemplete() {
     const error = useAutoRef(() => readModelConfigError())
 
     const [formOpen, setFormOpen] = useState(false)
-    const [editingId, setEditingId] = useState('')
+    const [editingConfigId, setEditingConfigId] = useState('')
     const [form, setForm] = useState<CustomModelFormValues>(emptyForm())
     const [saving, setSaving] = useState(false)
 
-    /// 进入设置页即拉取一次：离开后回到页面仍复用缓存
     useEffect(() => {
         void refreshModelConfig()
     }, [])
@@ -118,22 +123,34 @@ export function ModelSettingsTemplete() {
     const models = config?.availableModels ?? []
     const customModels = config?.customModels ?? []
 
-    /**
-     * 切换默认模型：失败时提示后端返回的原因
-     * @param modelId 目标模型
-     */
-    async function handleModelChange(modelId: string): Promise<void> {
+    const selectOptions = useMemo(() => {
+        const nameCounts = new Map<string, number>()
+        for (const m of models) {
+            nameCounts.set(m.name, (nameCounts.get(m.name) ?? 0) + 1)
+        }
+        return models.map(model => {
+            const host = model.baseUrl ? model.baseUrl.replace(/^https?:\/\//, '').split('/')[0] : ''
+            const dup = (nameCounts.get(model.name) ?? 0) > 1
+            const tags = [
+                model.vision ? '识图' : '',
+                model.custom ? '自定义' : '',
+                dup && host ? host : ''
+            ].filter(Boolean).join(' · ')
+            return {
+                value: model.configId || model.id,
+                label: tags ? `${model.name} · ${tags}` : model.name
+            }
+        })
+    }, [models])
+
+    async function handleModelChange(selection: string): Promise<void> {
         try {
-            await selectModel(modelId)
+            await selectModel(selection)
         } catch (cause) {
             message.error(cause instanceof Error ? cause.message : '切换模型失败')
         }
     }
 
-    /**
-     * 切换思考等级
-     * @param level 目标等级
-     */
     async function handleLevelChange(level: ThinkingLevel): Promise<void> {
         try {
             await selectThinkingLevel(level)
@@ -142,28 +159,18 @@ export function ModelSettingsTemplete() {
         }
     }
 
-    /**
-     * 打开新增表单
-     */
     function openCreate(): void {
-        setEditingId('')
+        setEditingConfigId('')
         setForm(emptyForm())
         setFormOpen(true)
     }
 
-    /**
-     * 打开编辑表单
-     * @param entry 待编辑的自定义模型
-     */
     function openEdit(entry: CustomModelEntry): void {
-        setEditingId(entry.id)
+        setEditingConfigId(entry.configId || entry.id)
         setForm(toForm(entry))
         setFormOpen(true)
     }
 
-    /**
-     * 保存表单：按是否有原 id 决定新增或更新
-     */
     async function handleSave(): Promise<void> {
         const invalid = validateForm(form)
         if (invalid) {
@@ -184,7 +191,7 @@ export function ModelSettingsTemplete() {
 
         setSaving(true)
         try {
-            if (editingId) await updateCustomModel(editingId, entry)
+            if (editingConfigId) await updateCustomModel(editingConfigId, entry)
             else await createCustomModel(entry)
             message.success('模型已保存')
             setFormOpen(false)
@@ -195,13 +202,9 @@ export function ModelSettingsTemplete() {
         }
     }
 
-    /**
-     * 删除自定义模型
-     * @param id 模型 id
-     */
-    async function handleDelete(id: string): Promise<void> {
+    async function handleDelete(configIdOrId: string): Promise<void> {
         try {
-            await deleteCustomModel(id)
+            await deleteCustomModel(configIdOrId)
             message.success('模型已删除')
         } catch (cause) {
             message.error(cause instanceof Error ? cause.message : '删除模型失败')
@@ -229,18 +232,15 @@ export function ModelSettingsTemplete() {
             <SettingRow
                 itemId={MODEL_SETTING_ITEM_ID.model}
                 label="默认模型"
-                description="AI 助手与 agent 使用的模型；切换后立即生效"
+                description="AI 助手与 agent 使用的模型；同名不同配置会按独立配置精准切换"
                 control={(
                     <Select
                         className="model-settings__select"
-                        value={config?.modelId || undefined}
+                        value={config?.configId || config?.modelId || undefined}
                         loading={loading}
                         placeholder="选择模型"
                         onChange={value => void handleModelChange(value)}
-                        options={models.map(model => ({
-                            value: model.id,
-                            label: `${model.name}${model.vision ? ' · 识图' : ''}${model.custom ? ' · 自定义' : ''}`
-                        }))}
+                        options={selectOptions}
                     />
                 )}
             />
@@ -263,7 +263,7 @@ export function ModelSettingsTemplete() {
                 <div className="model-settings__block-head">
                     <div className="model-settings__text">
                         <span className="model-settings__name">自定义模型</span>
-                        <span className="model-settings__desc">兼容 OpenAI 接口的模型，保存后出现在默认模型下拉里</span>
+                        <span className="model-settings__desc">兼容 OpenAI 接口的模型，支持同模型 ID 配置多组 Key / Base URL 共存</span>
                     </div>
                     <Button size="small" onClick={openCreate}>新增模型</Button>
                 </div>
@@ -271,35 +271,38 @@ export function ModelSettingsTemplete() {
                 <div className="model-settings__list">
                     {customModels.length === 0 ? (
                         <span className="model-settings__empty">还没有自定义模型</span>
-                    ) : customModels.map(entry => (
-                        <div className="model-settings__item" key={entry.id}>
-                            <div className="model-settings__item-text">
-                                <span className="model-settings__item-name">
-                                    {entry.name || entry.id}
-                                    <Tag bordered={false}>自定义</Tag>
-                                    {entry.vision ? <Tag color="green" bordered={false}>识图</Tag> : null}
-                                </span>
-                                <span className="model-settings__item-desc">{entry.id} · {entry.baseUrl}</span>
+                    ) : customModels.map(entry => {
+                        const rowKey = entry.configId || entry.id
+                        return (
+                            <div className="model-settings__item" key={rowKey}>
+                                <div className="model-settings__item-text">
+                                    <span className="model-settings__item-name">
+                                        {entry.name || entry.id}
+                                        <Tag bordered={false}>自定义</Tag>
+                                        {entry.vision ? <Tag color="green" bordered={false}>识图</Tag> : null}
+                                    </span>
+                                    <span className="model-settings__item-desc">{entry.id} · {entry.baseUrl}</span>
+                                </div>
+                                <div className="model-settings__item-actions">
+                                    <Button size="small" onClick={() => openEdit(entry)}>编辑</Button>
+                                    <Popconfirm
+                                        title="删除这个模型？"
+                                        okText="删除"
+                                        cancelText="取消"
+                                        onConfirm={() => void handleDelete(rowKey)}
+                                    >
+                                        <Button size="small" danger>删除</Button>
+                                    </Popconfirm>
+                                </div>
                             </div>
-                            <div className="model-settings__item-actions">
-                                <Button size="small" onClick={() => openEdit(entry)}>编辑</Button>
-                                <Popconfirm
-                                    title="删除这个模型？"
-                                    okText="删除"
-                                    cancelText="取消"
-                                    onConfirm={() => void handleDelete(entry.id)}
-                                >
-                                    <Button size="small" danger>删除</Button>
-                                </Popconfirm>
-                            </div>
-                        </div>
-                    ))}
+                        )
+                    })}
                 </div>
             </div>
 
             <Modal
                 open={formOpen}
-                title={editingId ? '编辑自定义模型' : '新增自定义模型'}
+                title={editingConfigId ? '编辑自定义模型' : '新增自定义模型'}
                 okText="保存"
                 cancelText="取消"
                 confirmLoading={saving}
@@ -393,8 +396,422 @@ export function ModelSettingsTemplete() {
 }
 
 /**
+ * 动态 Prompt 模板设置页：仅在单轮发送瞬态组装，不污染对话历史；支持占位符一键插入与恢复默认
+ */
+export function PromptSettingsTemplete() {
+    const [loading, setLoading] = useState(true)
+    const [saving, setSaving] = useState(false)
+    const [error, setError] = useState('')
+    const [snapshot, setSnapshot] = useState<PromptTemplateSnapshot | null>(null)
+    const [draft, setDraft] = useState('')
+    const areaRef = useRef<TextAreaRef>(null)
+
+    const load = useCallback(async () => {
+        setLoading(true)
+        try {
+            const data = await fetchPromptTemplate()
+            setSnapshot(data)
+            setDraft(data.template)
+            setError('')
+        } catch (cause) {
+            setError(cause instanceof Error ? cause.message : '读取 Prompt 模板失败')
+        } finally {
+            setLoading(false)
+        }
+    }, [])
+
+    useEffect(() => {
+        void load()
+    }, [load])
+
+    const insertPlaceholder = (token: string): void => {
+        const rawEl = areaRef.current?.resizableTextArea?.textArea
+        if (!rawEl) {
+            setDraft(prev => (prev.endsWith('\n') || !prev ? `${prev}${token}` : `${prev}\n${token}`))
+            return
+        }
+        const start = rawEl.selectionStart ?? draft.length
+        const end = rawEl.selectionEnd ?? draft.length
+        const next = `${draft.slice(0, start)}${token}${draft.slice(end)}`
+        setDraft(next)
+        window.requestAnimationFrame(() => {
+            rawEl.focus()
+            const pos = start + token.length
+            rawEl.setSelectionRange(pos, pos)
+        })
+    }
+
+    const handleSave = async (): Promise<void> => {
+        if (!draft.trim()) {
+            message.error('模板内容不能为空')
+            return
+        }
+        setSaving(true)
+        try {
+            const saved = await savePromptTemplate(draft)
+            setSnapshot(saved)
+            setDraft(saved.template)
+            message.success(saved.warnings.length ? '模板已保存（请注意警告提示）' : 'Prompt 模板已保存')
+        } catch (cause) {
+            message.error(cause instanceof Error ? cause.message : '保存模板失败')
+        } finally {
+            setSaving(false)
+        }
+    }
+
+    const handleReset = async (): Promise<void> => {
+        setSaving(true)
+        try {
+            const reset = await resetPromptTemplate()
+            setSnapshot(reset)
+            setDraft(reset.template)
+            message.success('已恢复默认 Prompt 模板')
+        } catch (cause) {
+            message.error(cause instanceof Error ? cause.message : '恢复默认失败')
+        } finally {
+            setSaving(false)
+        }
+    }
+
+    const dirty = snapshot !== null && draft !== snapshot.template
+    const missingUserInput = !draft.includes('{{user_input}}')
+
+    return (
+        <div className="model-settings prompt-settings" data-setting-id={MODEL_SETTING_ITEM_ID.promptTemplate} tabIndex={-1}>
+            <h3 className="model-settings__title">
+                Prompt 模板
+                {snapshot ? (
+                    <Tag color={snapshot.isDefault ? 'default' : 'orange'} bordered={false}>
+                        {snapshot.isDefault ? '默认模板' : '已自定义'}
+                    </Tag>
+                ) : null}
+                {dirty ? <Tag color="blue" bordered={false}>未保存</Tag> : null}
+            </h3>
+
+            <p className="prompt-settings__desc">
+                用于在单次模型请求前动态组装恢复进度、相关历史检索与当前外部附件；仅作用于当次模型上下文，不会改写或污染用户对话历史。
+            </p>
+
+            {error ? (
+                <div className="model-settings__error">
+                    <span>{error}</span>
+                    <Button type="link" size="small" onClick={() => void load()}>重试</Button>
+                </div>
+            ) : null}
+
+            {loading && !snapshot ? (
+                <div className="model-settings__loading"><Spin size="small" /></div>
+            ) : null}
+
+            {snapshot ? (
+                <>
+                    <div className="prompt-settings__placeholders">
+                        <span className="prompt-settings__sub">点击插入占位符：</span>
+                        <div className="prompt-settings__chips">
+                            {snapshot.placeholders.map(item => (
+                                <button
+                                    key={item.key}
+                                    type="button"
+                                    className="prompt-settings__chip"
+                                    title={item.description}
+                                    onClick={() => insertPlaceholder(item.token)}
+                                >
+                                    <code>{item.token}</code>
+                                    {item.required ? <Tag color="red" bordered={false}>必需</Tag> : null}
+                                </button>
+                            ))}
+                        </div>
+                        <div className="prompt-settings__legend">
+                            {snapshot.placeholders.map(item => (
+                                <div key={item.key} className="prompt-settings__legend-row">
+                                    <code>{item.token}</code>
+                                    <span>{item.description}</span>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+
+                    {missingUserInput ? (
+                        <div className="prompt-settings__warn">
+                            建议保留 <code>{'{{user_input}}'}</code> 占位符，否则系统将自动把用户输入追加至模板末尾。
+                        </div>
+                    ) : null}
+
+                    {snapshot.warnings.map((w, idx) => (
+                        <div key={idx} className="prompt-settings__warn">{w}</div>
+                    ))}
+
+                    <Input.TextArea
+                        ref={areaRef}
+                        className="prompt-settings__editor"
+                        rows={11}
+                        value={draft}
+                        onChange={event => setDraft(event.target.value)}
+                        placeholder="编辑动态请求组装模板…"
+                        spellCheck={false}
+                    />
+
+                    <div className="prompt-settings__actions">
+                        <Popconfirm
+                            title="恢复默认 Prompt 模板？"
+                            description="当前自定义模板将被替换为系统默认配置。"
+                            okText="确认恢复"
+                            cancelText="取消"
+                            onConfirm={() => void handleReset()}
+                        >
+                            <Button disabled={saving || (snapshot.isDefault && !dirty)}>恢复默认模板</Button>
+                        </Popconfirm>
+                        <Button type="primary" loading={saving} disabled={!dirty} onClick={() => void handleSave()}>
+                            保存模板
+                        </Button>
+                    </div>
+                </>
+            ) : null}
+        </div>
+    )
+}
+
+/**
+ * 系统日志管理页：三分类隔离（操作 / 服务运行 / AI 执行）、尾部预览、单文件下载、同分类多选打包 ZIP 与删除
+ */
+export function LogsSettingsTemplete() {
+    const [loading, setLoading] = useState(true)
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState('')
+    const [groups, setGroups] = useState<LogCategoryGroup[]>([])
+    const [activeCategory, setActiveCategory] = useState<LogCategoryKey>('operation')
+    const [selectedNames, setSelectedNames] = useState<string[]>([])
+    const [preview, setPreview] = useState<LogPreviewData | null>(null)
+    const [previewLoading, setPreviewLoading] = useState(false)
+
+    const load = useCallback(async () => {
+        setLoading(true)
+        try {
+            const list = await fetchLogCategories()
+            setGroups(list)
+            setError('')
+        } catch (cause) {
+            setError(cause instanceof Error ? cause.message : '加载日志列表失败')
+        } finally {
+            setLoading(false)
+        }
+    }, [])
+
+    useEffect(() => {
+        void load()
+    }, [load])
+
+    const currentGroup = useMemo(
+        () => groups.find(g => g.key === activeCategory) ?? groups[0] ?? null,
+        [groups, activeCategory]
+    )
+    const files = currentGroup?.files ?? []
+
+    const switchCategory = (cat: LogCategoryKey): void => {
+        setActiveCategory(cat)
+        setSelectedNames([])
+        setPreview(null)
+    }
+
+    const toggleName = (name: string, checked: boolean): void => {
+        setSelectedNames(prev => (
+            checked ? (prev.includes(name) ? prev : [...prev, name]) : prev.filter(item => item !== name)
+        ))
+    }
+
+    const toggleSelectAll = (checked: boolean): void => {
+        setSelectedNames(checked ? files.map(f => f.name) : [])
+    }
+
+    const handlePreview = async (name: string): Promise<void> => {
+        setPreviewLoading(true)
+        try {
+            const data = await previewLogFile(activeCategory, name)
+            setPreview(data)
+        } catch (cause) {
+            message.error(cause instanceof Error ? cause.message : '预览日志失败')
+        } finally {
+            setPreviewLoading(false)
+        }
+    }
+
+    const handleDownloadSingle = async (name: string): Promise<void> => {
+        try {
+            await downloadSingleLogFile(activeCategory, name)
+            message.success(`开始下载 ${name}`)
+        } catch (cause) {
+            message.error(cause instanceof Error ? cause.message : '下载日志失败')
+        }
+    }
+
+    const handleExportZip = async (): Promise<void> => {
+        if (!selectedNames.length) {
+            message.info('请先勾选同一分类下的日志文件')
+            return
+        }
+        setBusy(true)
+        try {
+            const filename = await exportLogsZip(activeCategory, selectedNames)
+            message.success(`已打包导出 ${filename}`)
+        } catch (cause) {
+            message.error(cause instanceof Error ? cause.message : '打包导出 ZIP 失败')
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    const runDelete = async (names: string[]): Promise<void> => {
+        setBusy(true)
+        try {
+            const res = await deleteLogFiles(activeCategory, names)
+            message.success(`已删除 ${res.deleted.length} 个日志文件`)
+            setSelectedNames(prev => prev.filter(n => !res.deleted.includes(n)))
+            if (preview && res.deleted.includes(preview.name)) setPreview(null)
+            await load()
+        } catch (cause) {
+            message.error(cause instanceof Error ? cause.message : '删除日志失败')
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    const confirmBatchDelete = (): void => {
+        if (!selectedNames.length) return
+        Modal.confirm({
+            title: `删除选中的 ${selectedNames.length} 个日志文件？`,
+            content: '删除后将从磁盘永久移除，无法撤销。',
+            okText: '确认删除',
+            okButtonProps: { danger: true },
+            cancelText: '取消',
+            onOk: () => runDelete(selectedNames)
+        })
+    }
+
+    const allSelected = files.length > 0 && selectedNames.length === files.length
+
+    return (
+        <div className="model-settings log-settings" data-setting-id={MODEL_SETTING_ITEM_ID.logs} tabIndex={-1}>
+            <div className="log-settings__head">
+                <h3 className="model-settings__title" style={{ margin: 0 }}>系统日志</h3>
+                <Button size="small" loading={loading} onClick={() => void load()}>刷新</Button>
+            </div>
+
+            {error ? (
+                <div className="model-settings__error">
+                    <span>{error}</span>
+                    <Button type="link" size="small" onClick={() => void load()}>重试</Button>
+                </div>
+            ) : null}
+
+            <Segmented
+                value={activeCategory}
+                onChange={val => switchCategory(val as LogCategoryKey)}
+                options={[
+                    { value: 'operation', label: '操作日志' },
+                    { value: 'runtime', label: '服务运行日志' },
+                    { value: 'ai', label: 'AI 执行日志' }
+                ]}
+            />
+
+            {currentGroup ? (
+                <p className="log-settings__desc">{currentGroup.description}</p>
+            ) : null}
+
+            <div className="log-settings__toolbar">
+                <Checkbox
+                    checked={allSelected}
+                    indeterminate={selectedNames.length > 0 && !allSelected}
+                    disabled={!files.length}
+                    onChange={event => toggleSelectAll(event.target.checked)}
+                >
+                    全选（{selectedNames.length}/{files.length}）
+                </Checkbox>
+                <div className="log-settings__batch-actions">
+                    <Button
+                        size="small"
+                        type="primary"
+                        disabled={!selectedNames.length || busy}
+                        onClick={() => void handleExportZip()}
+                    >
+                        打包下载 ZIP
+                    </Button>
+                    <Button
+                        size="small"
+                        danger
+                        disabled={!selectedNames.length || busy}
+                        onClick={confirmBatchDelete}
+                    >
+                        批量删除
+                    </Button>
+                </div>
+            </div>
+
+            {loading && !groups.length ? (
+                <div className="model-settings__loading"><Spin size="small" /></div>
+            ) : files.length === 0 ? (
+                <span className="model-settings__empty">该分类下暂无日志文件</span>
+            ) : (
+                <div className="log-settings__list">
+                    {files.map(file => {
+                        const checked = selectedNames.includes(file.name)
+                        return (
+                            <div
+                                key={file.name}
+                                className={['log-settings__item', preview?.name === file.name ? 'log-settings__item--active' : ''].filter(Boolean).join(' ')}
+                            >
+                                <Checkbox
+                                    checked={checked}
+                                    onChange={event => toggleName(file.name, event.target.checked)}
+                                />
+                                <div className="log-settings__item-info">
+                                    <span className="log-settings__item-name">{file.name}</span>
+                                    <span className="log-settings__item-meta">
+                                        {formatBytes(file.size)} · {new Date(file.updatedAt).toLocaleString('zh-CN', { hour12: false })}
+                                    </span>
+                                </div>
+                                <div className="log-settings__item-actions">
+                                    <Button size="small" loading={previewLoading && preview?.name === file.name} onClick={() => void handlePreview(file.name)}>
+                                        预览
+                                    </Button>
+                                    <Button size="small" onClick={() => void handleDownloadSingle(file.name)}>
+                                        下载
+                                    </Button>
+                                    <Popconfirm
+                                        title={`删除日志 ${file.name}？`}
+                                        okText="删除"
+                                        cancelText="取消"
+                                        onConfirm={() => void runDelete([file.name])}
+                                    >
+                                        <Button size="small" danger>删除</Button>
+                                    </Popconfirm>
+                                </div>
+                            </div>
+                        )
+                    })}
+                </div>
+            )}
+
+            {preview ? (
+                <div className="log-settings__preview">
+                    <div className="log-settings__preview-head">
+                        <span>
+                            <strong>{preview.name}</strong>
+                            <span className="log-settings__item-meta"> ({formatBytes(preview.totalSize)})</span>
+                        </span>
+                        <div className="log-settings__item-actions">
+                            <Button size="small" onClick={() => void handleDownloadSingle(preview.name)}>下载完整日志</Button>
+                            <Button size="small" onClick={() => setPreview(null)}>收起</Button>
+                        </div>
+                    </div>
+                    <pre className="log-settings__preview-body">{preview.content || '（空日志）'}</pre>
+                </div>
+            ) : null}
+        </div>
+    )
+}
+
+/**
  * 外观内容页：切换浅色 / 深色主题，立即生效
- * @returns 设置内容节点
  */
 export function ThemeSettingsTemplete() {
     const mode = useAutoRef(() => readTheme())

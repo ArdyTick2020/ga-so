@@ -21,6 +21,19 @@ function syncScale(): void {
 
 syncScale()
 window.addEventListener('resize', syncScale)
+// 跨显示器拖动或系统 DPI 缩放改变时同步重新测量
+let dprMedia: MediaQueryList | null = null
+const watchDpr = (): void => {
+    if (typeof window.matchMedia !== 'function') return
+    dprMedia?.removeEventListener('change', onDprChange)
+    dprMedia = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
+    dprMedia.addEventListener('change', onDprChange, { once: true })
+}
+const onDprChange = (): void => {
+    syncScale()
+    watchDpr()
+}
+watchDpr()
 
 /**
  * 弹层承载层：fixed 定位不参与文档滚动范围计算，

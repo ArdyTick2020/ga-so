@@ -1,4 +1,5 @@
-import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
+import { createHash } from "node:crypto";
+import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import {
 	createModels,
 	createProvider,
@@ -23,7 +24,16 @@ import { connectMcpServers, type McpServerConfig } from "./mcp.ts";
 import { MODES, filterToolsByMode, type Mode } from "./modes.ts";
 import { loadCustomModels, syncCustomProviders } from "./custom-models.ts";
 import { guardToolsSandbox } from "./sandbox.ts";
-import { CacheLedger, PrefixTracker, VolatileScratch, type CacheBreakReason } from "./cache-layers.ts";
+import { CacheLedger, PrefixTracker, VolatileScratch, splitSystem, type CacheBreakReason } from "./cache-layers.ts";
+import { AiExecutionLogger } from "./ai-logger.ts";
+import { TaskCheckpointStore } from "./task-checkpoint.ts";
+import { PromptTemplateManager, type ExternalDependenciesInput } from "./prompt-template.ts";
+import {
+	ReasonixEngine,
+	sortAgentTools,
+	type ReasonixLoopDecision,
+	type ReasonixOptimizationMetrics,
+} from "./reasonix.ts";
 
 export interface MiniPiOptions {
 	cwd: string;
@@ -37,6 +47,15 @@ export interface MiniPiOptions {
 	confirm?: (msg: string) => Promise<boolean>;
 	/** 沙箱根：设置后文件工具与 bash 只能操作该目录内的内容 */
 	sandboxRoot?: string;
+}
+
+export interface ActivePromptRequestContext {
+	requestId: string;
+	rawUserInput: string;
+	deps?: ExternalDependenciesInput;
+	forceContinue?: boolean;
+	extraRecoveryNote?: string;
+	cachedAssembled?: string;
 }
 
 export interface MiniPiRuntime {
@@ -56,6 +75,20 @@ export interface MiniPiRuntime {
 	tracker: PrefixTracker;
 	/** 本轮草稿区（临时推理/计划，不落持久日志） */
 	scratch: VolatileScratch;
+	/** AI 执行日志记录器 */
+	aiLogger: AiExecutionLogger;
+	/** 任务检查点与中断恢复管理器 */
+	checkpointStore: TaskCheckpointStore;
+	/** 动态 Prompt 模板与上下文检索器 */
+	promptTemplates: PromptTemplateManager;
+	/** Reasonix v2 真实 Token 优化与死循环守卫 */
+	reasonix: ReasonixEngine;
+	/** 为当前即将发出的一轮请求绑定瞬态模板上下文（绝不落盘） */
+	setActivePromptContext: (ctx: ActivePromptRequestContext | null) => void;
+	/** 获取最近一次 Reasonix 轮次判定结果 */
+	getLastLoopDecision: () => ReasonixLoopDecision | null;
+	/** 获取最近一次 Token 优化真实指标 */
+	getLastOptimizationMetrics: () => ReasonixOptimizationMetrics | null;
 	/** 重置压缩摘要与读缓存切片（在清空/撤回会话后调用） */
 	resetCompaction: () => void;
 }
@@ -75,7 +108,26 @@ function deepseekModel(id: string, name: string, maxTokens = 8192): Model<"opena
 	};
 }
 
-/** 组装完整运行时：模型 + 四工具 + MCP + 缓存 + 信任闸门 + 超时 + 重试 + 压缩 + 持久化钩子 */
+function replaceLastUserMessageText(messages: AgentMessage[], newText: string): AgentMessage[] {
+	const out = [...messages];
+	for (let i = out.length - 1; i >= 0; i--) {
+		const m = out[i];
+		if (m.role !== "user") continue;
+		if (typeof m.content === "string") {
+			out[i] = { ...m, content: newText };
+		} else if (Array.isArray(m.content)) {
+			const images = (m.content as any[]).filter((b) => b?.type === "image");
+			out[i] = {
+				...m,
+				content: [{ type: "text", text: newText }, ...images],
+			};
+		}
+		break;
+	}
+	return out;
+}
+
+/** 组装完整运行时：模型 + 六工具 + MCP + 缓存 + 信任闸门 + 超时 + 双层重试 + Reasonix + 模板 + 检查点 + 日志 */
 export async function buildAgent(opts: MiniPiOptions): Promise<MiniPiRuntime> {
 	const mode = opts.mode ?? "default";
 	const confirm = opts.confirm ?? (async () => true);
@@ -87,8 +139,15 @@ export async function buildAgent(opts: MiniPiOptions): Promise<MiniPiRuntime> {
 	const ledger = new CacheLedger();
 	const tracker = new PrefixTracker();
 	const scratch = new VolatileScratch();
-	// 本轮缓存断裂原因与裁剪条数（transformContext 回调写入，agent_end 落库后清空）
+	const aiLogger = new AiExecutionLogger(opts.dataDir);
+	const checkpointStore = new TaskCheckpointStore(opts.dataDir);
+	const promptTemplates = new PromptTemplateManager(opts.dataDir);
+	const reasonix = new ReasonixEngine(ledger, tracker, scratch);
+
 	let pendingBreak: { reason: CacheBreakReason; pruned: number } = { reason: "fresh", pruned: 0 };
+	let activePromptCtx: ActivePromptRequestContext | null = null;
+	let lastLoopDecision: ReasonixLoopDecision | null = null;
+	let lastOptimizationMetrics: ReasonixOptimizationMetrics | null = null;
 
 	// 1. 模型与 streamFn
 	let model: Model<any>;
@@ -136,24 +195,36 @@ export async function buildAgent(opts: MiniPiOptions): Promise<MiniPiRuntime> {
 		rawStreamFn = (m, ctx, o) => models.streamSimple(m, ctx, o);
 	}
 
-	// 自定义模型：启动时从 .mini-pi/models.json 加载并注册（demo 下同样可用，走真实网络）
 	syncCustomProviders(modelsRegistry, loadCustomModels(opts.dataDir));
 
-	// 重试包装
+	// 初始连接与首包重试包装（stream 断流重连由 agent-loop 内 retryPolicy 兜底）
 	const streamFn = withRetry(rawStreamFn, { maxAttempts: 3, baseDelayMs: 500 });
 
-	// 2. 工具：六件套 + MCP，按模式过滤，再套信任闸门与超时；读取工具开启上下文切片去重防循环
+	// 2. 工具：六件套 + MCP，按模式过滤，再套信任闸门/超时/检查点钩子，最后固定名称字典序排序
 	const baseTools = createCodingTools(opts.cwd, cache).map((tool) =>
 		tool.name === "read" ? createReadTool(opts.cwd, cache, { dedupInContext: true }) : tool,
 	);
 	const { tools: mcpTools, errors: mcpErrors } = await connectMcpServers(opts.mcpServers ?? []);
 	const allTools = filterToolsByMode<AgentTool<any>>([...baseTools, ...mcpTools], mode).map((tool) =>
-		wrapTool(tool, { cwd: opts.cwd, trust, confirm, defaultTimeoutMs: 60_000 }),
+		wrapTool(tool, {
+			cwd: opts.cwd,
+			trust,
+			confirm,
+			defaultTimeoutMs: 60_000,
+			onToolDone: (toolName, params, ok, errorText) => {
+				checkpointStore.recordToolStep(toolName, params, ok, errorText);
+				aiLogger.log(ok ? "INFO" : "WARN", "tool_done", {
+					toolName,
+					ok,
+					target: typeof params.path === "string" ? params.path : undefined,
+					error: errorText?.slice(0, 200),
+				});
+			},
+		}),
 	);
-	// 沙箱：pi-agent 模式下强制把工具限制在工作区根内
-	const sandboxedTools = opts.sandboxRoot ? guardToolsSandbox(allTools, opts.sandboxRoot) : allTools;
+	const sandboxedTools = sortAgentTools(opts.sandboxRoot ? guardToolsSandbox(allTools, opts.sandboxRoot) : allTools);
 
-	// 3. 上下文压缩（getter 迟绑定：切模型后摘要与阈值读当前模型；onView 记账缓存断裂原因）
+	// 3. 上下文压缩 + 动态 Prompt 模板瞬态组装 + Reasonix 真实 Token 渐进优化
 	const compactionTransform: CompactionController = createCompactionTransform({
 		getModel: () => agent.state.model,
 		streamFn,
@@ -170,8 +241,50 @@ export async function buildAgent(opts: MiniPiOptions): Promise<MiniPiRuntime> {
 		},
 	});
 
-	// 4. 恢复历史会话
+	const transformContext = async (messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> => {
+		let view = await compactionTransform(messages, signal);
+
+		// 动态 Prompt 模板只在发送请求前的内存视图中组装，绝不回写到 agent.state.messages / session.jsonl
+		if (activePromptCtx) {
+			if (!activePromptCtx.cachedAssembled) {
+				const { log } = splitSystem(messages);
+				let lastUserIdx = -1;
+				for (let i = log.length - 1; i >= 0; i--) {
+					if (log[i].role === "user") {
+						lastUserIdx = i;
+						break;
+					}
+				}
+				const priorHistory = lastUserIdx > 0 ? log.slice(0, lastUserIdx) : [];
+				const { assembledPrompt } = promptTemplates.assembleRequestPrompt({
+					rawUserInput: activePromptCtx.rawUserInput,
+					historyMessages: priorHistory,
+					deps: activePromptCtx.deps,
+					checkpointStore,
+					forceContinue: activePromptCtx.forceContinue,
+					extraRecoveryNote: activePromptCtx.extraRecoveryNote,
+				});
+				activePromptCtx.cachedAssembled = assembledPrompt;
+			}
+			view = replaceLastUserMessageText(view, activePromptCtx.cachedAssembled);
+		}
+
+		const { messages: optimized, metrics } = reasonix.optimizeOutboundContext(view, agent?.state.tools?.length ?? 0);
+		lastOptimizationMetrics = metrics;
+		aiLogger.log("INFO", "context_prepared", {
+			turnIndex: metrics.turnIndex,
+			baselineTokens: metrics.baselineTokens,
+			optimizedTokens: metrics.optimizedTokens,
+			savedTokens: metrics.savedTokens,
+			cumulativeSavingsRatio: metrics.cumulativeSavingsRatio,
+			targetSavingsRatio: metrics.targetSavingsRatio,
+			breakReason: pendingBreak.reason,
+		});
+		return optimized;
+	};
+
 	const restored = store.load();
+	const stableSessionId = createHash("sha256").update(pathOrString(opts.cwd, opts.dataDir)).digest("hex").slice(0, 16);
 
 	const agent = new Agent({
 		initialState: {
@@ -180,15 +293,58 @@ export async function buildAgent(opts: MiniPiOptions): Promise<MiniPiRuntime> {
 			tools: sandboxedTools,
 			messages: restored,
 		},
+		sessionId: stableSessionId,
 		streamFn,
-		transformContext: compactionTransform,
+		transformContext,
+		retryPolicy: {
+			enabled: true,
+			maxRetries: 3,
+			baseDelayMs: 650,
+			maxAgentDelayMs: 8000,
+		},
+		finishTurn: async (ctx) => {
+			if (ctx.message.role === "assistant" && (ctx.message.stopReason === "error" || ctx.message.stopReason === "aborted")) {
+				return undefined;
+			}
+			const decision = reasonix.evaluateTurn(ctx.message, ctx.toolResults);
+			lastLoopDecision = decision;
+			if (decision.mode === "idle_observation") {
+				aiLogger.log("WARN", "reasonix_idle_mode", {
+					reason: decision.reason,
+					suspicionScore: decision.suspicionScore,
+					tokensSpentDuringIdle: decision.tokensSpentDuringIdle,
+				});
+			}
+			if (decision.confirmedLoop) {
+				aiLogger.log("ERROR", "reasonix_loop_confirmed", {
+					reason: decision.reason,
+					pattern: decision.repeatedPattern,
+					suspicionScore: decision.suspicionScore,
+				});
+				checkpointStore.markInterrupted(`Reasonix 检测到死循环：${decision.reason}`, "reasonix_loop_guard", "loop_aborted");
+				return { action: "end" };
+			}
+			return undefined;
+		},
 	});
 
-	// 5. 落盘 + 用量统计：每轮结束持久化，记录 token/耗时/工具
-	const startedAt = Date.now();
+	// 落盘 + 统计 + 检查点状态机维护
+	let runStartMs = Date.now();
 	let toolNames: string[] = [];
-	agent.subscribe((event) => {
-		if (event.type === "tool_execution_start") {
+	agent.subscribe((event: any) => {
+		if (event.type === "agent_start") {
+			runStartMs = Date.now();
+			toolNames = [];
+			lastLoopDecision = null;
+			reasonix.resetRunMonitor();
+		} else if (event.type === "message_retry") {
+			aiLogger.log("WARN", "stream_retry", {
+				attempt: event.attempt,
+				maxAttempts: event.maxAttempts,
+				delayMs: event.delayMs,
+				errorMessage: event.errorMessage,
+			});
+		} else if (event.type === "tool_execution_start") {
 			toolNames.push(event.toolName);
 		} else if (event.type === "agent_end") {
 			store.save(agent.state.messages);
@@ -196,6 +352,19 @@ export async function buildAgent(opts: MiniPiOptions): Promise<MiniPiRuntime> {
 			const usage = last?.usage ?? {};
 			const cacheRead = usage.cacheRead ?? 0;
 			const cacheWrite = usage.cacheWrite ?? 0;
+
+			if (lastLoopDecision?.confirmedLoop) {
+				checkpointStore.markInterrupted(`Reasonix 拦截死循环：${lastLoopDecision.reason}`, "reasonix_loop_guard", "loop_aborted");
+			} else if (last?.stopReason === "error" || last?.stopReason === "aborted") {
+				checkpointStore.markInterrupted(
+					last.errorMessage || (last.stopReason === "aborted" ? "用户或系统中断执行" : "模型响应异常终止"),
+					last.stopReason === "aborted" ? "user_aborted" : "assistant_error",
+					"interrupted",
+				);
+			} else if (last?.stopReason === "stop") {
+				checkpointStore.markCompleted();
+			}
+
 			const record: UsageRecord = {
 				ts: new Date().toISOString(),
 				model: agent.state.model.id,
@@ -204,7 +373,7 @@ export async function buildAgent(opts: MiniPiOptions): Promise<MiniPiRuntime> {
 				inputTokens: usage.input ?? 0,
 				outputTokens: usage.output ?? 0,
 				totalTokens: usage.totalTokens ?? 0,
-				durationMs: Date.now() - startedAt,
+				durationMs: Date.now() - runStartMs,
 				tools: toolNames,
 				error: last?.errorMessage,
 				cacheRead,
@@ -219,6 +388,18 @@ export async function buildAgent(opts: MiniPiOptions): Promise<MiniPiRuntime> {
 				cacheWrite,
 				breakReason: pendingBreak.reason,
 				prunedMessages: pendingBreak.pruned,
+			});
+			aiLogger.log(last?.errorMessage ? "ERROR" : "INFO", "run_end", {
+				model: agent.state.model.id,
+				provider: agent.state.model.provider,
+				stopReason: last?.stopReason,
+				inputTokens: record.inputTokens,
+				outputTokens: record.outputTokens,
+				cacheRead,
+				cacheWrite,
+				durationMs: record.durationMs,
+				error: last?.errorMessage,
+				reasonixMode: reasonix.getMode(),
 			});
 			pendingBreak = { reason: "fresh", pruned: 0 };
 			toolNames = [];
@@ -238,9 +419,23 @@ export async function buildAgent(opts: MiniPiOptions): Promise<MiniPiRuntime> {
 		ledger,
 		tracker,
 		scratch,
+		aiLogger,
+		checkpointStore,
+		promptTemplates,
+		reasonix,
+		setActivePromptContext: (ctx) => {
+			activePromptCtx = ctx;
+		},
+		getLastLoopDecision: () => lastLoopDecision,
+		getLastOptimizationMetrics: () => lastOptimizationMetrics,
 		resetCompaction: () => {
 			compactionTransform.reset?.();
 			cache.clearSlices();
+			reasonix.resetSession();
 		},
 	};
+}
+
+function pathOrString(cwd: string, dataDir: string): string {
+	return `${cwd}::${dataDir}`;
 }

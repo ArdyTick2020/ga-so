@@ -83,7 +83,9 @@
 }
 
 .ai-segment__item {
-    height: calc(22px * var(--wb-scale));
+    display: inline-flex;
+    align-items: center;
+    min-height: max(22px, calc(22px * var(--wb-scale)));
     padding: 0 calc(10px * var(--wb-scale));
     border: none;
     border-radius: calc(4px * var(--wb-scale));
@@ -100,18 +102,19 @@
 }
 
 .ai-model-select {
-    flex: 1 1 calc(104px * var(--wb-scale));
-    min-width: calc(104px * var(--wb-scale));
+    flex: 1 1 110px;
+    min-width: 110px;
+    max-width: 100%;
 }
 
-/* 思考等级：给足宽度，避免窄面板把「关闭思考」截成省略号 */
+/* 思考等级：给足宽度，避免窄面板与不同 DPI 缩放下把「关闭思考」截成省略号 */
 .ai-thinking-select {
     flex: 0 0 auto;
-    width: calc(116px * var(--wb-scale));
-    min-width: calc(104px * var(--wb-scale));
+    width: auto;
+    min-width: max(106px, calc(118px * var(--wb-scale)));
 }
 
-/* 提示条：信任确认与错误，横向可折行，按钮始终可见 */
+/* 提示条：信任确认、重试提示、中断续接与错误，横向可折行，按钮始终可见 */
 .ai-notice {
     display: flex;
     flex: none;
@@ -128,6 +131,16 @@
     background: color-mix(in srgb, var(--wb-color-warning, #d97706) 10%, transparent);
 }
 
+.ai-notice--info {
+    background: color-mix(in srgb, var(--wb-color-info, #1890ff) 10%, transparent);
+    color: var(--wb-text-color);
+}
+
+.ai-notice--checkpoint {
+    background: color-mix(in srgb, var(--wb-color-focus) 10%, transparent);
+    color: var(--wb-text-color);
+}
+
 .ai-notice--error {
     background: color-mix(in srgb, var(--wb-color-error, #cf222e) 10%, transparent);
     color: var(--wb-color-error, #cf222e);
@@ -141,7 +154,7 @@
 
 .ai-notice__btn {
     flex: none;
-    height: calc(24px * var(--wb-scale));
+    min-height: max(24px, calc(24px * var(--wb-scale)));
     padding: 0 calc(8px * var(--wb-scale));
     border: var(--wb-border-width) solid var(--wb-border-color);
     border-radius: calc(4px * var(--wb-scale));

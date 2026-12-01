@@ -2,6 +2,20 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
+function fenceForContent(text: string): string {
+	let maxRun = 2;
+	for (const match of text.matchAll(/`+/g)) {
+		if (match[0].length > maxRun) maxRun = match[0].length;
+	}
+	return "`".repeat(Math.max(3, maxRun + 1));
+}
+
+function wrapCodeFence(text: string, lang = ""): string {
+	const clean = text.replace(/\r\n/g, "\n");
+	const fence = fenceForContent(clean);
+	return `${fence}${lang}\n${clean}\n${fence}`;
+}
+
 /**
  * 会话持久化 + 快照备份/回滚 + Markdown 导出。
  * 存储目录布局：
@@ -41,7 +55,9 @@ export class SessionStore {
 	/** 全量落盘当前会话（每条消息一行 JSON） */
 	save(messages: AgentMessage[]): void {
 		const body = messages.map((m) => JSON.stringify(m)).join("\n") + "\n";
-		fs.writeFileSync(this.sessionFile, body, "utf8");
+		const tmp = `${this.sessionFile}.tmp`;
+		fs.writeFileSync(tmp, body, "utf8");
+		fs.renameSync(tmp, this.sessionFile);
 	}
 
 	/** 打一个快照备份；超出上限时丢弃最旧的 */
@@ -81,11 +97,13 @@ export class SessionStore {
 		}
 	}
 
-	/** 导出为 Markdown 文本 */
+	/** 导出为安全规范的 Markdown 文本（兼容超长内容、嵌套代码块、工具输出与错误信息） */
 	exportMarkdown(messages: AgentMessage[]): string {
+		const exportTime = new Date().toLocaleString("zh-CN", { hour12: false });
+		const visibleCount = messages.filter((m) => m.role !== "system").length;
 		const lines: string[] = [
 			"# 对话历史导出",
-			`> 导出时间：${new Date().toLocaleString("zh-CN", { hour12: false })}`,
+			`> 导出时间：${exportTime} · 共 ${visibleCount} 条记录`,
 			"",
 		];
 		for (const m of messages) {
@@ -95,21 +113,38 @@ export class SessionStore {
 				: "";
 			const timeSuffix = ts ? `（${ts}）` : "";
 			if (m.role === "user") {
-				lines.push(`## 用户${timeSuffix}\n\n${textOf(m)}`, "");
+				const body = textOf(m);
+				const imageCount = Array.isArray(m.content)
+					? (m.content as any[]).filter((b) => b?.type === "image").length
+					: 0;
+				const extra = imageCount > 0 ? `\n\n> 附带 ${imageCount} 张图片` : "";
+				lines.push(`## 用户${timeSuffix}\n\n${body || "（空内容）"}${extra}`, "");
 			} else if (m.role === "assistant") {
 				const parts: string[] = [];
-				for (const b of m.content ?? []) {
-					if (b.type === "thinking" && (b as any).thinking?.trim()) {
-						parts.push(`<details><summary>思考过程</summary>\n\n${(b as any).thinking}\n\n</details>`);
-					} else if (b.type === "text" && b.text.trim()) {
-						parts.push(b.text);
-					} else if (b.type === "toolCall") {
-						parts.push(`> 调用工具 \`${b.name}\`：\`${JSON.stringify(b.arguments)}\``);
+				for (const b of (m.content ?? []) as any[]) {
+					if (b?.type === "thinking" && typeof b.thinking === "string" && b.thinking.trim()) {
+						parts.push(`<details>\n<summary>思考过程</summary>\n\n${b.thinking.trim()}\n\n</details>`);
+					} else if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) {
+						parts.push(b.text.trim());
+					} else if (b?.type === "toolCall") {
+						let argsStr = "";
+						try {
+							argsStr = JSON.stringify(b.arguments ?? {});
+						} catch {
+							argsStr = String(b.arguments ?? "");
+						}
+						parts.push(`> 调用工具 \`${b.name}\`\n\n${wrapCodeFence(argsStr, "json")}`);
 					}
+				}
+				if (typeof (m as any).errorMessage === "string" && (m as any).errorMessage.trim()) {
+					parts.push(`> **执行中断 / 错误**：${(m as any).errorMessage.trim()}`);
 				}
 				if (parts.length) lines.push(`## 助手${timeSuffix}\n\n${parts.join("\n\n")}`, "");
 			} else if (m.role === "toolResult") {
-				lines.push(`> 工具结果 \`${(m as any).toolName ?? ""}\`${(m as any).isError ? "（失败）" : ""}\n\n\`\`\`\n${textOf(m)}\n\`\`\``, "");
+				const toolName = (m as any).toolName ?? "tool";
+				const statusLabel = (m as any).isError ? "（失败）" : "（成功）";
+				const resultText = textOf(m) || "（无文本输出）";
+				lines.push(`### 工具结果 \`${toolName}\`${statusLabel}\n\n${wrapCodeFence(resultText)}`, "");
 			}
 		}
 		return lines.join("\n");
@@ -125,8 +160,9 @@ export class SessionStore {
 function textOf(m: AgentMessage): string {
 	const c = m.content as any;
 	if (typeof c === "string") return c;
-	return (c ?? [])
-		.filter((b: any) => b.type === "text")
+	if (!Array.isArray(c)) return "";
+	return c
+		.filter((b: any) => b?.type === "text" && typeof b.text === "string")
 		.map((b: any) => b.text)
 		.join("\n");
 }

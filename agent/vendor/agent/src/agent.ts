@@ -6,6 +6,7 @@ import {
 	type ImageContent,
 	type Message,
 	type Model,
+	type RetryPolicy,
 	type SimpleStreamOptions,
 	type TextContent,
 	type ThinkingBudgets,
@@ -138,6 +139,7 @@ export interface AgentOptions {
 	thinkingBudgets?: ThinkingBudgets;
 	transport?: Transport;
 	maxRetryDelayMs?: number;
+	retryPolicy?: RetryPolicy;
 	toolExecution?: ToolExecutionMode;
 	/**
 	 * How requests identify the app to providers, merged field by field over `DEFAULT_AGENT_IDENTITY`
@@ -230,6 +232,8 @@ export class Agent {
 	public transport: Transport;
 	/** Optional cap for provider-requested retry delays. */
 	public maxRetryDelayMs?: number;
+	/** Optional bounded retry policy for transient network/stream errors inside agentLoop. */
+	public retryPolicy?: RetryPolicy;
 	/** Tool execution strategy for assistant messages that contain multiple tool calls. */
 	public toolExecution: ToolExecutionMode;
 	/** Request identity forwarded to the stream function, over `DEFAULT_AGENT_IDENTITY`. */
@@ -258,6 +262,7 @@ export class Agent {
 		this.thinkingBudgets = runtimeOptions.thinkingBudgets;
 		this.transport = runtimeOptions.transport ?? "auto";
 		this.maxRetryDelayMs = runtimeOptions.maxRetryDelayMs;
+		this.retryPolicy = runtimeOptions.retryPolicy;
 		this.toolExecution = runtimeOptions.toolExecution ?? "parallel";
 		this.identity = runtimeOptions.identity;
 	}
@@ -485,6 +490,7 @@ export class Agent {
 			transport: this.transport,
 			thinkingBudgets: this.thinkingBudgets,
 			maxRetryDelayMs: this.maxRetryDelayMs,
+			retryPolicy: this.retryPolicy,
 			identity: this.identity,
 			toolExecution: this.toolExecution,
 			beforeToolCall: this.beforeToolCall,
@@ -580,6 +586,10 @@ export class Agent {
 
 			case "message_update":
 				this._state.streamingMessage = event.message;
+				break;
+
+			case "message_retry":
+				this._state.streamingMessage = undefined;
 				break;
 
 			case "message_end":

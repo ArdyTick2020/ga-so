@@ -10,11 +10,13 @@ import type { ExplorerFacade } from '@/ability/core/explorer'
 import { findWorkspaceNode, readFileContent, resolveWorkspaceFile, resolveWorkspaceKey } from '../request'
 import { CodeEditor } from './templete'
 import { ReviewBar } from './review-bar'
+import { openDiffTab } from './diff-tab'
 import {
     activeDocKey,
     dropDraft,
     initEditorWatchSync,
     loadDraft,
+    registerStagedNavigator,
     revealEditorLines,
     setActiveDocument
 } from './logic'
@@ -27,6 +29,17 @@ const REVIEW_BANNER_KEY = 'editor-review'
  */
 export function registerReviewBar(): void {
     initEditorWatchSync()
+    registerStagedNavigator({
+        openDiff: edit => openDiffTab({
+            path: edit.path,
+            title: edit.title,
+            before: edit.before,
+            after: edit.after
+        }),
+        openFile: async (path, startLine, endLine) => {
+            await openFileAtLocation(path, startLine, endLine)
+        }
+    })
     ContentRegistry.registerBanner?.(REVIEW_BANNER_KEY, () => <ReviewBar />)
 }
 
@@ -115,6 +128,11 @@ export {
     discardAllStagedEdits,
     stageEditorText,
     stageCodeToActiveEditor,
+    listStagedChangePoints,
+    readStagedNavState,
+    jumpToStagedChange,
+    navigateStagedChange,
+    focusStagedFileChange,
     closeEditorFile,
     closeEditorFilesByPrefix
 } from './logic'

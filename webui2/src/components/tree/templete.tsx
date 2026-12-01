@@ -61,7 +61,7 @@ function Toggle({
     if (loading) {
         return (
             <span className="tree-toggle">
-                <Lucide icon="Loader2" size={12} className="tree-spin" />
+                <Lucide icon="Loader2" size="var(--icon-size-sm)" className="tree-spin" />
             </span>
         )
     }
@@ -70,7 +70,7 @@ function Toggle({
     }
     return (
         <span className="tree-toggle" style={isExpanded ? { transform: 'rotate(90deg)' } : undefined}>
-            <Lucide icon="ChevronRight" size={12} />
+            <Lucide icon="ChevronRight" size="var(--icon-size-sm)" />
         </span>
     )
 }
@@ -97,7 +97,7 @@ function EditRow({
         <div className="tree-row tree-row--editing" onClick={(event: ReactMouseEvent) => event.stopPropagation()}>
             {cells}
             <span className="tree-indent" />
-            <Lucide icon={isFolder ? 'Folder' : 'File'} size={14} />
+            <Lucide icon={isFolder ? 'Folder' : 'File'} size="var(--icon-size-sm)" />
             <input
                 className="tree-edit"
                 type="text"
@@ -140,7 +140,7 @@ function DraftRow({
         <div className="tree-row tree-row--draft" onClick={(event: ReactMouseEvent) => event.stopPropagation()}>
             {cells}
             <span className="tree-indent" />
-            <Lucide icon={isFolder ? 'Folder' : 'File'} size={14} />
+            <Lucide icon={isFolder ? 'Folder' : 'File'} size="var(--icon-size-sm)" />
             <input
                 className={invalid ? 'tree-edit tree-edit--invalid' : 'tree-edit'}
                 type="text"
@@ -303,7 +303,7 @@ export function TreeTemplete(props: TreeProps) {
             >
                 {cells}
                 <Toggle isFolder={isFolder} isExpanded={isExpanded} loading={isLoading} canExpand={canExpand} />
-                <Lucide icon={iconName} size={14} />
+                <Lucide icon={iconName} size="var(--icon-size-sm)" />
                 <span className="tree-label">{node.label}</span>
             </div>
         )

@@ -255,15 +255,15 @@ function defaultProviderAuthContext() {
       const value = getProcessEnv()?.[name];
       return typeof value === "string" && value.trim().length > 0 ? value : void 0;
     },
-    async fileExists(path13) {
+    async fileExists(path16) {
       try {
-        const fs14 = await importNodeModule("node:fs/promises");
-        let resolved = path13;
+        const fs17 = await importNodeModule("node:fs/promises");
+        let resolved = path16;
         if (resolved.startsWith("~")) {
           const os = await importNodeModule("node:os");
           resolved = os.homedir() + resolved.slice(1);
         }
-        await fs14.access(resolved);
+        await fs17.access(resolved);
         return true;
       } catch {
         return false;
@@ -466,7 +466,7 @@ async function resolveProviderAuthWithSignal(provider2, credentials, authContext
 function overlayEnvAuthContext(base, env) {
   return {
     env: async (name) => env[name] || await base.env(name),
-    fileExists: (path13) => base.fileExists(path13)
+    fileExists: (path16) => base.fileExists(path16)
   };
 }
 async function refreshStoredOAuthCredential(credentials, providerId, oauth, needsRefresh, signal) {
@@ -1889,8 +1889,8 @@ function getBunSandboxEnvValue(name) {
   if (procEnvCache === null) {
     procEnvCache = /* @__PURE__ */ new Map();
     try {
-      const { readFileSync: readFileSync9 } = __require("node:fs");
-      const data = readFileSync9("/proc/self/environ", "utf-8");
+      const { readFileSync: readFileSync11 } = __require("node:fs");
+      const data = readFileSync11("/proc/self/environ", "utf-8");
       for (const entry of data.split("\0")) {
         const idx = entry.indexOf("=");
         if (idx > 0) {
@@ -2430,10 +2430,10 @@ var init_streaming_json = __esm({
           return;
         }
         const slot = this.#valueSlot();
-        const path13 = this.#reportedPath(slot);
-        this.#string = { target: "value", slot, text: "", escape: "", path: path13, change: void 0 };
+        const path16 = this.#reportedPath(slot);
+        this.#string = { target: "value", slot, text: "", escape: "", path: path16, change: void 0 };
         this.#place(slot, "");
-        if (path13 !== void 0) this.#string.change = this.#report({ kind: "set", path: path13, value: "" });
+        if (path16 !== void 0) this.#string.change = this.#report({ kind: "set", path: path16, value: "" });
       }
       /** The path of a value at `slot` in the innermost open container, when its changes are reported. */
       #reportedPath(slot) {
@@ -2509,8 +2509,8 @@ var init_streaming_json = __esm({
         const value = scalarValue(token);
         if (value !== void 0) {
           this.#place(slot, value);
-          const path13 = this.#reportedPath(slot);
-          if (path13 !== void 0) this.#report({ kind: "set", path: path13, value });
+          const path16 = this.#reportedPath(slot);
+          if (path16 !== void 0) this.#report({ kind: "set", path: path16, value });
         }
         this.#valueEnded(this.#stack.at(-1));
       }
@@ -2524,20 +2524,20 @@ var init_streaming_json = __esm({
       }
       #openContainer(container) {
         const slot = this.#valueSlot();
-        const path13 = this.#reportedPath(slot);
+        const path16 = this.#reportedPath(slot);
         this.#place(slot, container);
         this.#stack.push({
           container,
           slot,
-          path: path13,
-          reportsInside: path13 !== void 0 && path13.length < MAX_REPORTED_DEPTH,
+          path: path16,
+          reportsInside: path16 !== void 0 && path16.length < MAX_REPORTED_DEPTH,
           size: 0,
           key: void 0,
           phase: Array.isArray(container) ? "value" : "key"
         });
         this.#pathCost += 1;
         this.#dirty = true;
-        if (path13 !== void 0) this.#report({ kind: "set", path: path13, value: Array.isArray(container) ? [] : {} });
+        if (path16 !== void 0) this.#report({ kind: "set", path: path16, value: Array.isArray(container) ? [] : {} });
       }
       #closeContainer() {
         const frame = this.#stack.pop();
@@ -4368,274 +4368,301 @@ var init_openai_completions = __esm({
           if (nextParams !== void 0) {
             params = nextParams;
           }
+          const streamAbortController = new AbortController();
+          const forwardAbort = () => streamAbortController.abort(options?.signal?.reason);
+          if (options?.signal) {
+            if (options.signal.aborted) {
+              streamAbortController.abort(options.signal.reason);
+            } else {
+              options.signal.addEventListener("abort", forwardAbort, { once: true });
+            }
+          }
           const requestOptions = {
-            ...options?.signal ? { signal: options.signal } : {},
+            signal: streamAbortController.signal,
             ...options?.timeoutMs !== void 0 ? { timeout: options.timeoutMs } : {},
             maxRetries: 0
           };
-          const { data: openaiStream, response } = await retryProviderRequest(
-            () => client.chat.completions.create(params, requestOptions).withResponse(),
-            {
-              maxRetries: options?.maxRetries,
-              maxRetryDelayMs: options?.maxRetryDelayMs,
-              signal: options?.signal
-            }
-          );
-          await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model2);
-          stream2.push({ type: "start", partial: output });
-          let textBlock = null;
-          let thinkingBlock = null;
-          let hasFinishReason = false;
-          const toolCallBlocksByIndex = /* @__PURE__ */ new Map();
-          const toolCallBlocksById = /* @__PURE__ */ new Map();
-          const toolCallStates = /* @__PURE__ */ new Map();
-          const blocks = output.content;
-          const getContentIndex = (block) => blocks.indexOf(block);
-          const customInput = (property) => ({
-            kind: "custom",
-            property,
-            buffer: { input: "", started: false, closed: false }
-          });
-          const finishBlock = (block) => {
-            const contentIndex = getContentIndex(block);
-            if (contentIndex === -1) {
-              return;
-            }
-            if (block.type === "text") {
-              stream2.push({
-                type: "text_end",
-                contentIndex,
-                content: block.text,
-                partial: output
-              });
-            } else if (block.type === "thinking") {
-              applyStreamedReasoningDetails(block);
-              stream2.push({
-                type: "thinking_end",
-                contentIndex,
-                content: block.thinking,
-                partial: output
-              });
-            } else if (block.type === "toolCall") {
-              const input = toolCallStates.get(block).input;
-              toolCallStates.delete(block);
-              if (input.kind === "custom") {
-                const delta = closeGrammarToolInputJson(input.buffer, input.property, void 0);
-                if (delta !== void 0) {
-                  stream2.push({
-                    type: "toolcall_delta",
-                    contentIndex,
-                    delta,
-                    partial: output
-                  });
-                }
-              } else {
-                Object.assign(block, input.arguments.finish());
+          let idleTimer;
+          try {
+            const { data: openaiStream, response } = await retryProviderRequest(
+              () => client.chat.completions.create(params, requestOptions).withResponse(),
+              {
+                maxRetries: options?.maxRetries,
+                maxRetryDelayMs: options?.maxRetryDelayMs,
+                signal: options?.signal
               }
-              stream2.push({
-                type: "toolcall_end",
-                contentIndex,
-                toolCall: block,
-                partial: output
-              });
-            }
-          };
-          const ensureTextBlock = () => {
-            if (!textBlock) {
-              textBlock = { type: "text", text: "" };
-              blocks.push(textBlock);
-              stream2.push({ type: "text_start", contentIndex: getContentIndex(textBlock), partial: output });
-            }
-            return textBlock;
-          };
-          const ensureThinkingBlock = (thinkingSignature) => {
-            if (!thinkingBlock) {
-              thinkingBlock = {
-                type: "thinking",
-                thinking: "",
-                thinkingSignature
-              };
-              blocks.push(thinkingBlock);
-              stream2.push({ type: "thinking_start", contentIndex: getContentIndex(thinkingBlock), partial: output });
-            }
-            return thinkingBlock;
-          };
-          const ensureToolCallBlock = (toolCall) => {
-            const streamIndex = typeof toolCall.index === "number" ? toolCall.index : void 0;
-            const name = toolCall.function?.name ?? toolCall.custom?.name ?? "";
-            let block = streamIndex !== void 0 ? toolCallBlocksByIndex.get(streamIndex) : void 0;
-            if (!block && toolCall.id) {
-              block = toolCallBlocksById.get(toolCall.id);
-            }
-            if (!block) {
-              const customInputProperty = toolCall.custom && !toolCall.function ? grammarToolInputProperties.get(name) ?? "input" : void 0;
-              block = {
-                type: "toolCall",
-                id: toolCall.id || "",
-                name,
-                arguments: customInputProperty !== void 0 ? { [customInputProperty]: "" } : {}
-              };
-              toolCallStates.set(block, {
-                streamIndex,
-                input: customInputProperty !== void 0 ? customInput(customInputProperty) : { kind: "json", arguments: new ToolCallArgumentsStream() }
-              });
-              if (streamIndex !== void 0) {
+            );
+            await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model2);
+            stream2.push({ type: "start", partial: output });
+            const idleTimeoutMs = 9e4;
+            let lastChunkAt = Date.now();
+            idleTimer = setInterval(() => {
+              if (Date.now() - lastChunkAt >= idleTimeoutMs) {
+                streamAbortController.abort(new Error("Stream idle timeout: no data received from upstream provider"));
+              }
+            }, 5e3);
+            let textBlock = null;
+            let thinkingBlock = null;
+            let hasFinishReason = false;
+            const toolCallBlocksByIndex = /* @__PURE__ */ new Map();
+            const toolCallBlocksById = /* @__PURE__ */ new Map();
+            const toolCallStates = /* @__PURE__ */ new Map();
+            const blocks = output.content;
+            const getContentIndex = (block) => blocks.indexOf(block);
+            const customInput = (property) => ({
+              kind: "custom",
+              property,
+              buffer: { input: "", started: false, closed: false }
+            });
+            const finishBlock = (block) => {
+              const contentIndex = getContentIndex(block);
+              if (contentIndex === -1) {
+                return;
+              }
+              if (block.type === "text") {
+                stream2.push({
+                  type: "text_end",
+                  contentIndex,
+                  content: block.text,
+                  partial: output
+                });
+              } else if (block.type === "thinking") {
+                applyStreamedReasoningDetails(block);
+                stream2.push({
+                  type: "thinking_end",
+                  contentIndex,
+                  content: block.thinking,
+                  partial: output
+                });
+              } else if (block.type === "toolCall") {
+                const input = toolCallStates.get(block).input;
+                toolCallStates.delete(block);
+                if (input.kind === "custom") {
+                  const delta = closeGrammarToolInputJson(input.buffer, input.property, void 0);
+                  if (delta !== void 0) {
+                    stream2.push({
+                      type: "toolcall_delta",
+                      contentIndex,
+                      delta,
+                      partial: output
+                    });
+                  }
+                } else {
+                  Object.assign(block, input.arguments.finish());
+                }
+                stream2.push({
+                  type: "toolcall_end",
+                  contentIndex,
+                  toolCall: block,
+                  partial: output
+                });
+              }
+            };
+            const ensureTextBlock = () => {
+              if (!textBlock) {
+                textBlock = { type: "text", text: "" };
+                blocks.push(textBlock);
+                stream2.push({ type: "text_start", contentIndex: getContentIndex(textBlock), partial: output });
+              }
+              return textBlock;
+            };
+            const ensureThinkingBlock = (thinkingSignature) => {
+              if (!thinkingBlock) {
+                thinkingBlock = {
+                  type: "thinking",
+                  thinking: "",
+                  thinkingSignature
+                };
+                blocks.push(thinkingBlock);
+                stream2.push({ type: "thinking_start", contentIndex: getContentIndex(thinkingBlock), partial: output });
+              }
+              return thinkingBlock;
+            };
+            const ensureToolCallBlock = (toolCall) => {
+              const streamIndex = typeof toolCall.index === "number" ? toolCall.index : void 0;
+              const name = toolCall.function?.name ?? toolCall.custom?.name ?? "";
+              let block = streamIndex !== void 0 ? toolCallBlocksByIndex.get(streamIndex) : void 0;
+              if (!block && toolCall.id) {
+                block = toolCallBlocksById.get(toolCall.id);
+              }
+              if (!block) {
+                const customInputProperty = toolCall.custom && !toolCall.function ? grammarToolInputProperties.get(name) ?? "input" : void 0;
+                block = {
+                  type: "toolCall",
+                  id: toolCall.id || "",
+                  name,
+                  arguments: customInputProperty !== void 0 ? { [customInputProperty]: "" } : {}
+                };
+                toolCallStates.set(block, {
+                  streamIndex,
+                  input: customInputProperty !== void 0 ? customInput(customInputProperty) : { kind: "json", arguments: new ToolCallArgumentsStream() }
+                });
+                if (streamIndex !== void 0) {
+                  toolCallBlocksByIndex.set(streamIndex, block);
+                }
+                if (toolCall.id) {
+                  toolCallBlocksById.set(toolCall.id, block);
+                }
+                blocks.push(block);
+                stream2.push({
+                  type: "toolcall_start",
+                  contentIndex: getContentIndex(block),
+                  partial: output
+                });
+              }
+              const state = toolCallStates.get(block);
+              if (streamIndex !== void 0 && state.streamIndex === void 0) {
+                state.streamIndex = streamIndex;
                 toolCallBlocksByIndex.set(streamIndex, block);
               }
               if (toolCall.id) {
                 toolCallBlocksById.set(toolCall.id, block);
               }
-              blocks.push(block);
-              stream2.push({
-                type: "toolcall_start",
-                contentIndex: getContentIndex(block),
-                partial: output
-              });
-            }
-            const state = toolCallStates.get(block);
-            if (streamIndex !== void 0 && state.streamIndex === void 0) {
-              state.streamIndex = streamIndex;
-              toolCallBlocksByIndex.set(streamIndex, block);
-            }
-            if (toolCall.id) {
-              toolCallBlocksById.set(toolCall.id, block);
-            }
-            if (!block.name && name) {
-              block.name = name;
-            }
-            if (toolCall.custom && !toolCall.function && state.input.kind !== "custom") {
-              const customInputProperty = grammarToolInputProperties.get(block.name) ?? "input";
-              block.arguments = { [customInputProperty]: "" };
-              state.input = customInput(customInputProperty);
-            }
-            return { block, state };
-          };
-          for await (const chunk of openaiStream) {
-            await options?.onProviderStreamEvent?.(chunk, model2);
-            if (!chunk || typeof chunk !== "object") continue;
-            output.responseId ||= chunk.id;
-            if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model2.id) {
-              output.responseModel ||= chunk.model;
-            }
-            if (chunk.usage) {
-              output.usage = parseChunkUsage(chunk.usage, model2);
-            }
-            const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : void 0;
-            if (!choice) continue;
-            if (!chunk.usage && choice.usage) {
-              output.usage = parseChunkUsage(choice.usage, model2);
-            }
-            if (choice.finish_reason) {
-              output.rawStopReason = choice.finish_reason;
-              const finishReasonResult = mapStopReason(choice.finish_reason);
-              output.stopReason = finishReasonResult.stopReason;
-              if (finishReasonResult.errorMessage) {
-                output.errorMessage = finishReasonResult.errorMessage;
+              if (!block.name && name) {
+                block.name = name;
               }
-              hasFinishReason = true;
-            }
-            if (choice.delta) {
-              const reasoningFields = ["reasoning_content", "reasoning", "reasoning_text"];
-              const deltaFields = choice.delta;
-              let foundReasoningField = null;
-              for (const field of reasoningFields) {
-                const value = deltaFields[field];
-                if (typeof value === "string" && value.length > 0) {
-                  foundReasoningField = field;
-                  break;
+              if (toolCall.custom && !toolCall.function && state.input.kind !== "custom") {
+                const customInputProperty = grammarToolInputProperties.get(block.name) ?? "input";
+                block.arguments = { [customInputProperty]: "" };
+                state.input = customInput(customInputProperty);
+              }
+              return { block, state };
+            };
+            for await (const chunk of openaiStream) {
+              lastChunkAt = Date.now();
+              await options?.onProviderStreamEvent?.(chunk, model2);
+              if (!chunk || typeof chunk !== "object") continue;
+              output.responseId ||= chunk.id;
+              if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model2.id) {
+                output.responseModel ||= chunk.model;
+              }
+              if (chunk.usage) {
+                output.usage = parseChunkUsage(chunk.usage, model2);
+              }
+              const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : void 0;
+              if (!choice) continue;
+              if (!chunk.usage && choice.usage) {
+                output.usage = parseChunkUsage(choice.usage, model2);
+              }
+              if (choice.finish_reason) {
+                output.rawStopReason = choice.finish_reason;
+                const finishReasonResult = mapStopReason(choice.finish_reason);
+                output.stopReason = finishReasonResult.stopReason;
+                if (finishReasonResult.errorMessage) {
+                  output.errorMessage = finishReasonResult.errorMessage;
                 }
+                hasFinishReason = true;
               }
-              if (foundReasoningField) {
-                const delta = deltaFields[foundReasoningField];
-                if (typeof delta === "string" && delta.length > 0) {
-                  const thinkingSignature = model2.provider === "opencode-go" && foundReasoningField === "reasoning" ? "reasoning_content" : foundReasoningField;
-                  const block = ensureThinkingBlock(thinkingSignature);
-                  block.thinking += delta;
+              if (choice.delta) {
+                const reasoningFields = ["reasoning_content", "reasoning", "reasoning_text"];
+                const deltaFields = choice.delta;
+                let foundReasoningField = null;
+                for (const field of reasoningFields) {
+                  const value = deltaFields[field];
+                  if (typeof value === "string" && value.length > 0) {
+                    foundReasoningField = field;
+                    break;
+                  }
+                }
+                if (foundReasoningField) {
+                  const delta = deltaFields[foundReasoningField];
+                  if (typeof delta === "string" && delta.length > 0) {
+                    const thinkingSignature = model2.provider === "opencode-go" && foundReasoningField === "reasoning" ? "reasoning_content" : foundReasoningField;
+                    const block = ensureThinkingBlock(thinkingSignature);
+                    block.thinking += delta;
+                    stream2.push({
+                      type: "thinking_delta",
+                      contentIndex: getContentIndex(block),
+                      delta,
+                      partial: output
+                    });
+                  }
+                }
+                const reasoningDetails = choice.delta.reasoning_details;
+                if (Array.isArray(reasoningDetails)) {
+                  for (const detail of reasoningDetails) {
+                    if (!isOpenAIReasoningDetail(detail)) continue;
+                    ensureThinkingBlock("");
+                    streamedReasoningDetails ??= [];
+                    appendOpenAIReasoningDetail(streamedReasoningDetails, detail);
+                  }
+                }
+                if (choice.delta.content !== null && choice.delta.content !== void 0 && choice.delta.content.length > 0) {
+                  const block = ensureTextBlock();
+                  block.text += choice.delta.content;
                   stream2.push({
-                    type: "thinking_delta",
+                    type: "text_delta",
                     contentIndex: getContentIndex(block),
-                    delta,
+                    delta: choice.delta.content,
                     partial: output
                   });
                 }
-              }
-              const reasoningDetails = choice.delta.reasoning_details;
-              if (Array.isArray(reasoningDetails)) {
-                for (const detail of reasoningDetails) {
-                  if (!isOpenAIReasoningDetail(detail)) continue;
-                  ensureThinkingBlock("");
-                  streamedReasoningDetails ??= [];
-                  appendOpenAIReasoningDetail(streamedReasoningDetails, detail);
-                }
-              }
-              if (choice.delta.content !== null && choice.delta.content !== void 0 && choice.delta.content.length > 0) {
-                const block = ensureTextBlock();
-                block.text += choice.delta.content;
-                stream2.push({
-                  type: "text_delta",
-                  contentIndex: getContentIndex(block),
-                  delta: choice.delta.content,
-                  partial: output
-                });
-              }
-              if (choice?.delta?.tool_calls) {
-                for (const toolCall of choice.delta.tool_calls) {
-                  const { block, state } = ensureToolCallBlock(toolCall);
-                  if (!block.id && toolCall.id) {
-                    block.id = toolCall.id;
-                    toolCallBlocksById.set(toolCall.id, block);
+                if (choice?.delta?.tool_calls) {
+                  for (const toolCall of choice.delta.tool_calls) {
+                    const { block, state } = ensureToolCallBlock(toolCall);
+                    if (!block.id && toolCall.id) {
+                      block.id = toolCall.id;
+                      toolCallBlocksById.set(toolCall.id, block);
+                    }
+                    const name = toolCall.function?.name ?? toolCall.custom?.name;
+                    if (!block.name && name) {
+                      block.name = name;
+                    }
+                    let delta = "";
+                    const input = state.input;
+                    if (toolCall.function?.arguments && input.kind === "json") {
+                      delta = toolCall.function.arguments;
+                      block.arguments = input.arguments.append(delta);
+                    } else if (toolCall.custom?.input && input.kind === "custom") {
+                      delta = appendGrammarToolInputJsonDelta(input.buffer, input.property, toolCall.custom.input) ?? "";
+                      block.arguments = { [input.property]: input.buffer.input };
+                    }
+                    stream2.push({
+                      type: "toolcall_delta",
+                      contentIndex: getContentIndex(block),
+                      delta,
+                      partial: output
+                    });
                   }
-                  const name = toolCall.function?.name ?? toolCall.custom?.name;
-                  if (!block.name && name) {
-                    block.name = name;
-                  }
-                  let delta = "";
-                  const input = state.input;
-                  if (toolCall.function?.arguments && input.kind === "json") {
-                    delta = toolCall.function.arguments;
-                    block.arguments = input.arguments.append(delta);
-                  } else if (toolCall.custom?.input && input.kind === "custom") {
-                    delta = appendGrammarToolInputJsonDelta(input.buffer, input.property, toolCall.custom.input) ?? "";
-                    block.arguments = { [input.property]: input.buffer.input };
-                  }
-                  stream2.push({
-                    type: "toolcall_delta",
-                    contentIndex: getContentIndex(block),
-                    delta,
-                    partial: output
-                  });
                 }
               }
             }
+            for (const block of blocks) {
+              finishBlock(block);
+            }
+            if (options?.signal?.aborted) {
+              throw new Error("Request was aborted");
+            }
+            if (output.stopReason === "aborted") {
+              throw new Error("Request was aborted");
+            }
+            if (!hasFinishReason && !compat.supportsFinishReason) {
+              output.stopReason = output.content.some((block) => block.type === "toolCall") ? "toolUse" : "stop";
+            }
+            if (output.stopReason === "error") {
+              throw new Error(output.errorMessage || "Provider returned an error stop reason");
+            }
+            if (compat.supportsFinishReason && !hasFinishReason || output.stopReason === "pending") {
+              throw new Error("Stream ended without finish_reason");
+            }
+            stream2.push({ type: "done", reason: output.stopReason, message: output });
+            stream2.end();
+          } finally {
+            if (idleTimer) clearInterval(idleTimer);
+            options?.signal?.removeEventListener("abort", forwardAbort);
           }
-          for (const block of blocks) {
-            finishBlock(block);
-          }
-          if (options?.signal?.aborted) {
-            throw new Error("Request was aborted");
-          }
-          if (output.stopReason === "aborted") {
-            throw new Error("Request was aborted");
-          }
-          if (!hasFinishReason && !compat.supportsFinishReason) {
-            output.stopReason = output.content.some((block) => block.type === "toolCall") ? "toolUse" : "stop";
-          }
-          if (output.stopReason === "error") {
-            throw new Error(output.errorMessage || "Provider returned an error stop reason");
-          }
-          if (compat.supportsFinishReason && !hasFinishReason || output.stopReason === "pending") {
-            throw new Error("Stream ended without finish_reason");
-          }
-          stream2.push({ type: "done", reason: output.stopReason, message: output });
-          stream2.end();
         } catch (error) {
           for (const block of output.content) {
             if (block.type === "thinking") {
               applyStreamedReasoningDetails(block);
             }
           }
-          output.stopReason = options?.signal?.aborted ? "aborted" : "error";
-          output.errorMessage = formatProviderError(normalizeProviderError(error));
+          const isUserAbort = Boolean(options?.signal?.aborted);
+          output.stopReason = isUserAbort ? "aborted" : "error";
+          output.errorMessage = !isUserAbort && error === void 0 ? "Stream idle timeout" : formatProviderError(normalizeProviderError(error));
+          if (!isUserAbort && /aborted/i.test(output.errorMessage)) {
+            output.errorMessage = "Stream idle timeout: no data received from upstream provider";
+          }
           const rawMetadata = error?.error?.metadata?.raw;
           if (rawMetadata && !output.errorMessage.includes(String(rawMetadata))) {
             output.errorMessage += `
@@ -4665,13 +4692,16 @@ ${rawMetadata}`;
 });
 
 // ../agent/src/pi-agent.ts
-import * as fs13 from "node:fs";
-import * as path12 from "node:path";
+import * as fs16 from "node:fs";
+import * as path15 from "node:path";
 
 // ../agent/src/api-server.ts
-import * as fs12 from "node:fs";
+import * as fs15 from "node:fs";
 import * as http from "node:http";
-import * as path11 from "node:path";
+import * as path14 from "node:path";
+
+// ../agent/src/agent-factory.ts
+import { createHash as createHash4 } from "node:crypto";
 
 // ../agent/vendor/ai/src/index.ts
 init_lazy();
@@ -5223,6 +5253,202 @@ init_diagnostics();
 init_event_stream();
 init_identity();
 init_json_parse();
+
+// ../agent/vendor/ai/src/utils/retry.ts
+function buildProviderErrorPattern(patterns) {
+  return new RegExp(patterns.join("|"), "i");
+}
+var NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
+  // OpenCode Go/free-tier limits returned as 429 JSON error types by OpenCode's
+  // Zen API. These are subscription/account limits, not transient throttles.
+  "GoUsageLimitError",
+  "FreeUsageLimitError",
+  // OpenCode Go subscription-limit text asks users to enable available-balance
+  // usage after rolling/weekly/monthly limits are reached.
+  "Monthly usage limit reached",
+  "available balance",
+  // Generic quota/budget/billing exhaustion. `insufficient_quota` is OpenAI's
+  // quota/billing error code; the other strings cover common gateway wording.
+  "insufficient_quota",
+  "out of budget",
+  "quota exceeded",
+  "billing",
+  // Sign in with ChatGPT: the subscription's shared usage limit, which resets
+  // after hours rather than seconds.
+  "subscription_sharing_usage_limit_exceeded",
+  // Sign in with ChatGPT on a ChatGPT Business plan: a usage limit set by the
+  // workspace admin. Only the admin can raise it.
+  "subscription_sharing_workplace_individual_usage_limit_exceeded",
+  // Zhipu/Z.ai (open.bigmodel.cn) error code 1308: the plan's usage limit is
+  // reached, sent as HTTP 429. It resets after hours, not seconds (#11537).
+  '"code"\\s*:\\s*"?1308(?![0-9])'
+]);
+var RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
+  // Generic provider load, HTTP status, and server-side transient failures.
+  "overloaded",
+  "server_busy",
+  "servers are currently busy",
+  "currently experiencing high demand",
+  "model is at capacity",
+  "rate.?limit",
+  "too many requests",
+  // Status codes must not be part of a longer word or number, e.g. a request id or byte count (#11057).
+  "(?<![a-z0-9])(?:429|500|502|503|504|520|524)(?![a-z0-9])",
+  // Also matches "The service is temporarily unavailable" (#10965).
+  "service.?(?:is.?)?(?:temporarily.?)?unavailable",
+  "server.?error",
+  "internal.?error",
+  // Wrapper/provider text for transient upstream failures, including OpenRouter
+  // "Provider returned error" responses (#2264) and gateway wording such as
+  // "The upstream provider returned an error" (#10842).
+  "provider.?returned.?(?:an.?)?error",
+  "exceeded request buffer limit while retrying upstream",
+  // Gateway failure relaying the upstream response stream, sent as an OpenAI
+  // Responses `response.failed` event without an error code (#10920).
+  "unable to forward upstream",
+  // Other gateway upstream failures relayed as `response.failed` error codes (#10920).
+  "upstream.?request.?failed",
+  "upstream_stream_read_error",
+  "stream was interrupted",
+  "http/?2 stream failed",
+  // Network, proxy, and fetch transport failures. This includes OpenAI Codex
+  // raw-fetch failures such as "upstream connect", "connection refused", and
+  // "reset before headers" (#733), plus OpenRouter connection drops (#3317).
+  "network.?error",
+  "connection.?error",
+  "connection.?refused",
+  "connection.?lost",
+  // Gateway mid-stream drop relayed as an Anthropic-style `api_error` event,
+  // e.g. {"type":"error","error":{"type":"api_error","message":"Connection closed."}} (#12064).
+  "connection.?closed",
+  "other side closed",
+  "fetch failed",
+  // node-fetch system errors, e.g. the Google ADC OAuth token refresh used by
+  // google-vertex. The reason is often empty (#10996).
+  "request to \\S+ failed, reason:",
+  "getaddrinfo",
+  // Bare Node socket error codes, e.g. "read ECONNRESET", "write EPIPE", or
+  // "connect ETIMEDOUT 1.2.3.4:443" when a transport reports only the code (#12128).
+  // The codes must not be part of a longer identifier.
+  "(?<![a-z0-9_])(?:ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE)(?![a-z0-9_])",
+  "connection reset by peer",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "upstream.?connect",
+  "reset before headers",
+  "socket hang up",
+  "socket connection was closed",
+  "timed? out",
+  "timeout",
+  "terminated",
+  // WebSocket transports can report close/error text instead of HTTP/fetch text.
+  "websocket.?closed",
+  "websocket.?error",
+  // Codex 60-minute WebSocket lifetime limit, as code `websocket_connection_limit_reached` or as
+  // text "Responses websocket connection limit reached". A retry opens a fresh connection (#12124).
+  "websocket.?connection.?limit.?reached",
+  // Premature stream endings from SDKs and transports. Anthropic can throw
+  // "stream ended without ..." and "Anthropic stream ended before message_stop"
+  // (#4433); Bedrock/Smithy can throw an HTTP/2 no-response error (#3594).
+  "ended without",
+  "stream ended before message_stop",
+  "stream ended before a terminal response event",
+  "http2 request did not get a response",
+  // Codex CLI mid-stream disconnect, relayed by proxies that wrap the Codex CLI,
+  // e.g. "stream disconnected before completion: stream closed before response.completed" (#11057).
+  "stream disconnected before completion",
+  // Magpie gateway relaying a dropped upstream Anthropic stream, e.g.
+  // "Claude Code's stream from Anthropic was cut short after the reply had begun" (#11879).
+  "cut short after the reply had begun",
+  // Node ERR_HTTP2_STREAM_CANCEL: the HTTP/2 session died before the request was
+  // sent, e.g. after the Bedrock SDK's 5-minute session timeout (#10379).
+  "pending stream has been canceled",
+  // Provider-requested retry delay cap failures should flow through the outer
+  // retry policy so callers can surface/abort the backoff (#1123).
+  "retry delay",
+  // Explicit retry guidance emitted mid-stream by OpenAI Responses and Bedrock
+  // stream exceptions (#6019).
+  "you can retry your request",
+  "try your request again",
+  "please retry your request",
+  // gRPC based providers (e.g. NVIDIA NIM)
+  "ResourceExhausted",
+  // Sign in with ChatGPT: usage or user data temporarily unavailable. Usage
+  // failures can arrive mid-stream without an HTTP 503 in the message.
+  "subscription_sharing_usage_unavailable",
+  "subscription_sharing_user_unavailable"
+]);
+var DEFAULT_MAX_AGENT_RETRY_DELAY_MS = 6e4;
+function retryDelayMs(policy, attempt) {
+  const delay = policy.baseDelayMs * 2 ** Math.max(0, attempt - 1);
+  const safeDelay = Number.isSafeInteger(delay) ? delay : Number.MAX_SAFE_INTEGER;
+  return Math.min(safeDelay, policy.maxAgentDelayMs ?? DEFAULT_MAX_AGENT_RETRY_DELAY_MS);
+}
+var RetrySleepAbortError = class extends Error {
+  constructor() {
+    super("Aborted");
+  }
+};
+function sleep(ms, signal) {
+  return new Promise((resolve8, reject) => {
+    if (signal?.aborted) {
+      reject(new RetrySleepAbortError());
+      return;
+    }
+    const timeout = setTimeout(resolve8, ms);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timeout);
+        reject(new RetrySleepAbortError());
+      },
+      { once: true }
+    );
+  });
+}
+async function retryAssistantCall(produce, policy, signal, callbacks) {
+  const maxAttempts = policy?.enabled ? policy.maxRetries : 0;
+  let attempt = 0;
+  let lastRetry;
+  for (; ; ) {
+    const response = await produce();
+    if (response.stopReason === "aborted") {
+      if (lastRetry) await callbacks?.onRetryFinished?.(false, lastRetry.attempt);
+      return response;
+    }
+    if (response.stopReason !== "error") {
+      if (lastRetry) await callbacks?.onRetryFinished?.(true, lastRetry.attempt);
+      return response;
+    }
+    if (attempt >= maxAttempts || !isRetryableAssistantError(response)) {
+      if (lastRetry) await callbacks?.onRetryFinished?.(false, lastRetry.attempt, response.errorMessage);
+      return response;
+    }
+    attempt++;
+    lastRetry = { attempt, errorMessage: response.errorMessage || "Unknown error" };
+    const delayMs = retryDelayMs(policy, attempt);
+    await callbacks?.onRetryScheduled?.(attempt, maxAttempts, delayMs, lastRetry.errorMessage);
+    try {
+      await sleep(delayMs, signal);
+    } catch (error) {
+      await callbacks?.onRetryFinished?.(false, attempt, lastRetry.errorMessage);
+      if (error instanceof RetrySleepAbortError) {
+        const { errorMessage: _errorMessage, ...rest } = response;
+        return { ...rest, stopReason: "aborted" };
+      }
+      throw error;
+    }
+    await callbacks?.onRetryAttemptStart?.();
+  }
+}
+function isRetryableAssistantError(message) {
+  if (message.stopReason !== "error" || !message.errorMessage) return false;
+  const errorMessage = message.errorMessage;
+  if (NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.test(errorMessage)) return false;
+  return RETRYABLE_PROVIDER_ERROR_PATTERN.test(errorMessage);
+}
+
+// ../agent/vendor/ai/src/index.ts
 init_streaming_json();
 init_text();
 init_transcript();
@@ -6965,21 +7191,21 @@ var Explainer = class {
     return this.c.check(node, base)(v);
   }
   // For $dynamicRef schemas this check runs outside the original dynamic scope, so their errors are approximate.
-  walk(node, base, v, path13, out) {
+  walk(node, base, v, path16, out) {
     if (node === true) return;
     if (node === false) {
-      out.push({ path: path13, keyword: "false", message: "no value is allowed here" });
+      out.push({ path: path16, keyword: "false", message: "no value is allowed here" });
       return;
     }
     if (!isSchemaObject(node)) return;
     const b = this.c.r.baseFor(node, base);
     if (this.ok(node, b, v)) return;
     const start = out.length;
-    const push = (keyword, message, at = path13) => {
+    const push = (keyword, message, at = path16) => {
       out.push({ path: at, keyword, message });
     };
     if (this.c.draft === "7" && typeof node.$ref === "string") {
-      this.walkRef(node.$ref, b, v, path13, out);
+      this.walkRef(node.$ref, b, v, path16, out);
       return;
     }
     if (node.type !== void 0) {
@@ -6997,48 +7223,48 @@ var Explainer = class {
     if (typeof v === "string" && node.type !== "bytes") this.walkString(node, v, push);
     if (v instanceof Uint8Array && node.type === "bytes") this.walkBytes(node, v, push);
     if (typeof v === "number" || typeof v === "bigint") this.walkNumber(node, v, push);
-    if (isObject(v)) this.walkObject(node, b, v, path13, out, push);
-    if (Array.isArray(v)) this.walkArray(node, b, v, path13, out, push);
-    if (Array.isArray(node.allOf)) for (const s of node.allOf) this.walk(s, b, v, path13, out);
-    if (Array.isArray(node.anyOf)) this.walkUnion(node.anyOf, b, v, path13, out, false);
-    if (Array.isArray(node.oneOf)) this.walkUnion(node.oneOf, b, v, path13, out, true);
+    if (isObject(v)) this.walkObject(node, b, v, path16, out, push);
+    if (Array.isArray(v)) this.walkArray(node, b, v, path16, out, push);
+    if (Array.isArray(node.allOf)) for (const s of node.allOf) this.walk(s, b, v, path16, out);
+    if (Array.isArray(node.anyOf)) this.walkUnion(node.anyOf, b, v, path16, out, false);
+    if (Array.isArray(node.oneOf)) this.walkUnion(node.oneOf, b, v, path16, out, true);
     if (node.not !== void 0 && this.ok(node.not, b, v)) push("not", "must not match the schema in not");
     if (node.if !== void 0) {
       const branch = this.ok(node.if, b, v) ? node.then : node.else;
-      if (branch !== void 0) this.walk(branch, b, v, path13, out);
+      if (branch !== void 0) this.walk(branch, b, v, path16, out);
     }
-    if (typeof node.$ref === "string") this.walkRef(node.$ref, b, v, path13, out);
+    if (typeof node.$ref === "string") this.walkRef(node.$ref, b, v, path16, out);
     if (out.length === start && (node.unevaluatedProperties !== void 0 || node.unevaluatedItems !== void 0)) {
-      this.walkUnevaluated(node, b, v, path13, out);
+      this.walkUnevaluated(node, b, v, path16, out);
     }
     if (out.length === start && typeof node.$dynamicRef === "string") {
       push("$dynamicRef", "does not match the dynamically referenced schema");
     }
   }
-  walkRef(ref, base, v, path13, out) {
+  walkRef(ref, base, v, path16, out) {
     const target = this.c.r.resolve(ref, base);
     if (target.node === false && this.c.r.isUnresolved(ref, base)) {
-      out.push({ path: path13, keyword: "$ref", message: `unresolved reference ${ref}` });
+      out.push({ path: path16, keyword: "$ref", message: `unresolved reference ${ref}` });
       return;
     }
     if (!isSchemaObject(target.node) || typeof v !== "object" || v === null) {
-      this.walk(target.node, target.base, v, path13, out);
+      this.walk(target.node, target.base, v, path16, out);
       return;
     }
     this.memo ??= /* @__PURE__ */ new Map();
     let values = this.memo.get(target.node);
     const known = values?.get(v);
-    if (known !== void 0 && known.path === path13) {
+    if (known !== void 0 && known.path === path16) {
       out.push(...known.errors);
       return;
     }
     const errors = [];
-    this.walk(target.node, target.base, v, path13, errors);
+    this.walk(target.node, target.base, v, path16, errors);
     if (values === void 0) {
       values = /* @__PURE__ */ new Map();
       this.memo.set(target.node, values);
     }
-    values.set(v, { path: path13, errors });
+    values.set(v, { path: path16, errors });
     out.push(...errors);
   }
   walkString(node, v, push) {
@@ -7075,16 +7301,16 @@ var Explainer = class {
       push("exclusiveMaximum", `expected < ${exclusiveMaximum}`);
     if (isBound(multipleOf) && !isMultiple(v, multipleOf)) push("multipleOf", `expected a multiple of ${multipleOf}`);
   }
-  walkObject(node, b, v, path13, out, push) {
+  walkObject(node, b, v, path16, out, push) {
     const properties = isSchemaObject(node.properties) ? node.properties : {};
     const required = Array.isArray(node.required) ? node.required : [];
     for (const k of required) {
       if (typeof k !== "string") continue;
       const accepted = v[k] === void 0 && Object.hasOwn(properties, k) && this.ok(properties[k], b, void 0);
-      if (!Object.hasOwn(v, k) || v[k] === void 0 && !accepted) push("required", "missing", pointer(path13, k));
+      if (!Object.hasOwn(v, k) || v[k] === void 0 && !accepted) push("required", "missing", pointer(path16, k));
     }
     for (const k of Object.keys(properties)) {
-      if (Object.hasOwn(v, k) && v[k] !== void 0) this.walk(properties[k], b, v[k], pointer(path13, k), out);
+      if (Object.hasOwn(v, k) && v[k] !== void 0) this.walk(properties[k], b, v[k], pointer(path16, k), out);
     }
     const patterns = isSchemaObject(node.patternProperties) ? Object.entries(node.patternProperties) : [];
     for (const k of Object.keys(v)) {
@@ -7092,15 +7318,15 @@ var Explainer = class {
       for (const [p, s] of patterns) {
         if (sharedRegex(p).test(k)) {
           matched = true;
-          this.walk(s, b, v[k], pointer(path13, k), out);
+          this.walk(s, b, v[k], pointer(path16, k), out);
         }
       }
       if (!matched && node.additionalProperties !== void 0) {
-        if (node.additionalProperties === false) push("additionalProperties", "unknown field", pointer(path13, k));
-        else this.walk(node.additionalProperties, b, v[k], pointer(path13, k), out);
+        if (node.additionalProperties === false) push("additionalProperties", "unknown field", pointer(path16, k));
+        else this.walk(node.additionalProperties, b, v[k], pointer(path16, k), out);
       }
       if (node.propertyNames !== void 0 && !this.ok(node.propertyNames, b, k)) {
-        push("propertyNames", "invalid property name", pointer(path13, k));
+        push("propertyNames", "invalid property name", pointer(path16, k));
       }
     }
     const count = Object.keys(v).length;
@@ -7116,17 +7342,17 @@ var Explainer = class {
     };
     for (const [k, d] of Object.entries(dependencies)) {
       if (!Object.hasOwn(v, k)) continue;
-      if (!Array.isArray(d)) this.walk(d, b, v, path13, out);
+      if (!Array.isArray(d)) this.walk(d, b, v, path16, out);
       else
         for (const r of d)
-          if (!Object.hasOwn(v, r)) push("dependentRequired", `required when ${k} is present`, pointer(path13, r));
+          if (!Object.hasOwn(v, r)) push("dependentRequired", `required when ${k} is present`, pointer(path16, r));
     }
     if (this.c.draft !== "7" && isSchemaObject(node.dependentSchemas)) {
       for (const [k, s] of Object.entries(node.dependentSchemas))
-        if (Object.hasOwn(v, k)) this.walk(s, b, v, path13, out);
+        if (Object.hasOwn(v, k)) this.walk(s, b, v, path16, out);
     }
   }
-  walkArray(node, b, v, path13, out, push) {
+  walkArray(node, b, v, path16, out, push) {
     let prefix = [];
     let rest;
     if (Array.isArray(node.items)) {
@@ -7138,7 +7364,7 @@ var Explainer = class {
     }
     for (let i = 0; i < v.length; i++) {
       const s = i < prefix.length ? prefix[i] : rest;
-      if (s !== void 0) this.walk(s, b, v[i], `${path13}/${i}`, out);
+      if (s !== void 0) this.walk(s, b, v[i], `${path16}/${i}`, out);
     }
     if (typeof node.minItems === "number" && v.length < node.minItems) {
       push("minItems", `expected at least ${node.minItems} items`);
@@ -7156,12 +7382,12 @@ var Explainer = class {
       }
     }
   }
-  walkUnion(branches, b, v, path13, out, exactlyOne) {
+  walkUnion(branches, b, v, path16, out, exactlyOne) {
     const matches = branches.filter((s) => this.ok(s, b, v)).length;
     if (matches === 1 || !exactlyOne && matches > 0) return;
     const keyword = exactlyOne ? "oneOf" : "anyOf";
     if (matches > 1) {
-      out.push({ path: path13, keyword, message: "matches more than one alternative" });
+      out.push({ path: path16, keyword, message: "matches more than one alternative" });
       return;
     }
     const tag = this.tagOf(branches, b);
@@ -7169,23 +7395,23 @@ var Explainer = class {
       const i = tag.values.indexOf(v[tag.key]);
       if (i < 0)
         out.push({
-          path: pointer(path13, tag.key),
+          path: pointer(path16, tag.key),
           keyword,
           message: `expected one of ${listValues(tag.values)}`
         });
-      else this.walk(branches[i], b, v, path13, out);
+      else this.walk(branches[i], b, v, path16, out);
       return;
     }
     let best;
     for (const s of branches) {
       const errors = [];
-      this.walk(s, b, v, path13, errors);
+      this.walk(s, b, v, path16, errors);
       if (errors.length === 0) continue;
       const declared = isObject(v) ? this.declaredKeys(s, b, v) : 0;
       const better = best === void 0 || declared > best.declared || declared === best.declared && errors[0].path.length > best.errors[0].path.length;
       if (better) best = { errors, declared };
     }
-    out.push(...best?.errors ?? [{ path: path13, keyword, message: "matches no alternative" }]);
+    out.push(...best?.errors ?? [{ path: path16, keyword, message: "matches no alternative" }]);
   }
   /** How many of the keys of `v` the branch `s` (through a `$ref`) declares in `properties`. */
   declaredKeys(s, b, v) {
@@ -7209,7 +7435,7 @@ var Explainer = class {
     }
     return void 0;
   }
-  walkUnevaluated(node, b, v, path13, out) {
+  walkUnevaluated(node, b, v, path16, out) {
     const { unevaluatedProperties: unevaluatedProperties2, unevaluatedItems: unevaluatedItems2, $id: _id, ...rest } = node;
     const a = newAnnotations();
     this.c.annotating(rest, b)(v, a);
@@ -7217,16 +7443,16 @@ var Explainer = class {
       for (const k of Object.keys(v)) {
         if (a.props?.has(k)) continue;
         if (unevaluatedProperties2 === false) {
-          out.push({ path: pointer(path13, k), keyword: "unevaluatedProperties", message: "unknown field" });
-        } else this.walk(unevaluatedProperties2, b, v[k], pointer(path13, k), out);
+          out.push({ path: pointer(path16, k), keyword: "unevaluatedProperties", message: "unknown field" });
+        } else this.walk(unevaluatedProperties2, b, v[k], pointer(path16, k), out);
       }
     }
     if (Array.isArray(v) && unevaluatedItems2 !== void 0 && !a.allItems) {
       for (let i = a.items; i < v.length; i++) {
         if (a.indexes?.has(i)) continue;
         if (unevaluatedItems2 === false) {
-          out.push({ path: `${path13}/${i}`, keyword: "unevaluatedItems", message: "unexpected item" });
-        } else this.walk(unevaluatedItems2, b, v[i], `${path13}/${i}`, out);
+          out.push({ path: `${path16}/${i}`, keyword: "unevaluatedItems", message: "unexpected item" });
+        } else this.walk(unevaluatedItems2, b, v[i], `${path16}/${i}`, out);
       }
     }
   }
@@ -7245,8 +7471,8 @@ function containsMessage(min, max) {
 function isBound(value) {
   return typeof value === "number" || typeof value === "bigint";
 }
-function pointer(path13, key) {
-  return `${path13}/${String(key).replace(/~/g, "~0").replace(/\//g, "~1")}`;
+function pointer(path16, key) {
+  return `${path16}/${String(key).replace(/~/g, "~0").replace(/\//g, "~1")}`;
 }
 function typeName(v) {
   if (v === null) return "null";
@@ -8040,61 +8266,100 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
   }
   const llmMessages = await config.convertToLlm(messages);
   const llmContext = normalizeContext({ messages: llmMessages });
-  const resolvedApiKey = (config.getApiKey ? await config.getApiKey(config.model.provider) : void 0) || config.apiKey;
-  const response = await streamFunction(config.model, llmContext, {
-    ...config,
-    apiKey: resolvedApiKey,
-    identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
-    signal
-  });
-  const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
-  let partialMessage = null;
-  let addedPartial = false;
-  for await (const event of response) {
-    switch (event.type) {
-      case "start":
-        partialMessage = event.partial;
-        context.messages.push(partialMessage);
-        addedPartial = true;
-        await emit({ type: "message_start", message: { ...partialMessage } });
-        break;
-      case "text_start":
-      case "text_delta":
-      case "text_end":
-      case "thinking_start":
-      case "thinking_delta":
-      case "thinking_end":
-      case "toolcall_start":
-      case "toolcall_delta":
-      case "toolcall_end":
-        if (partialMessage) {
+  let committedPartial = false;
+  const streamOnce = async () => {
+    const resolvedApiKey = (config.getApiKey ? await config.getApiKey(config.model.provider) : void 0) || config.apiKey;
+    let response;
+    try {
+      response = await streamFunction(config.model, llmContext, {
+        ...config,
+        apiKey: resolvedApiKey,
+        identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
+        signal
+      });
+    } catch (error) {
+      return {
+        role: "assistant",
+        content: [{ type: "text", text: "" }],
+        api: config.model.api,
+        provider: config.model.provider,
+        model: config.model.id,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+        },
+        stopReason: signal?.aborted ? "aborted" : "error",
+        errorMessage: error instanceof Error ? error.message : String(error),
+        timestamp: Date.now()
+      };
+    }
+    const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+    let partialMessage = null;
+    let addedPartial = false;
+    for await (const event of response) {
+      switch (event.type) {
+        case "start":
           partialMessage = event.partial;
-          context.messages[context.messages.length - 1] = partialMessage;
-          await emit({
-            type: "message_update",
-            assistantMessageEvent: event,
-            message: { ...partialMessage }
-          });
+          context.messages.push(partialMessage);
+          addedPartial = true;
+          committedPartial = true;
+          await emit({ type: "message_start", message: { ...partialMessage } });
+          break;
+        case "text_start":
+        case "text_delta":
+        case "text_end":
+        case "thinking_start":
+        case "thinking_delta":
+        case "thinking_end":
+        case "toolcall_start":
+        case "toolcall_delta":
+        case "toolcall_end":
+          if (partialMessage) {
+            partialMessage = event.partial;
+            context.messages[context.messages.length - 1] = partialMessage;
+            await emit({
+              type: "message_update",
+              assistantMessageEvent: event,
+              message: { ...partialMessage }
+            });
+          }
+          break;
+        case "done":
+        case "error": {
+          const finalMessage3 = await result();
+          if (addedPartial) {
+            context.messages[context.messages.length - 1] = finalMessage3;
+          }
+          return finalMessage3;
         }
-        break;
-      case "done":
-      case "error": {
-        const finalMessage2 = await result();
-        if (addedPartial) {
-          context.messages[context.messages.length - 1] = finalMessage2;
-        } else {
-          context.messages.push(finalMessage2);
-        }
-        if (!addedPartial) {
-          await emit({ type: "message_start", message: { ...finalMessage2 } });
-        }
-        await emit({ type: "message_end", message: finalMessage2 });
-        return finalMessage2;
       }
     }
-  }
-  const finalMessage = await result();
-  if (addedPartial) {
+    const finalMessage2 = await result();
+    if (addedPartial) {
+      context.messages[context.messages.length - 1] = finalMessage2;
+    }
+    return finalMessage2;
+  };
+  const finalMessage = await retryAssistantCall(streamOnce, config.retryPolicy, signal, {
+    onRetryScheduled: async (attempt, maxAttempts, delayMs, errorMessage) => {
+      if (committedPartial) {
+        context.messages.pop();
+        committedPartial = false;
+      }
+      await emit({
+        type: "message_retry",
+        attempt,
+        maxAttempts,
+        delayMs,
+        errorMessage
+      });
+    }
+  });
+  if (committedPartial) {
     context.messages[context.messages.length - 1] = finalMessage;
   } else {
     context.messages.push(finalMessage);
@@ -8537,6 +8802,8 @@ var Agent = class {
   transport;
   /** Optional cap for provider-requested retry delays. */
   maxRetryDelayMs;
+  /** Optional bounded retry policy for transient network/stream errors inside agentLoop. */
+  retryPolicy;
   /** Tool execution strategy for assistant messages that contain multiple tool calls. */
   toolExecution;
   /** Request identity forwarded to the stream function, over `DEFAULT_AGENT_IDENTITY`. */
@@ -8563,6 +8830,7 @@ var Agent = class {
     this.thinkingBudgets = runtimeOptions.thinkingBudgets;
     this.transport = runtimeOptions.transport ?? "auto";
     this.maxRetryDelayMs = runtimeOptions.maxRetryDelayMs;
+    this.retryPolicy = runtimeOptions.retryPolicy;
     this.toolExecution = runtimeOptions.toolExecution ?? "parallel";
     this.identity = runtimeOptions.identity;
   }
@@ -8749,6 +9017,7 @@ var Agent = class {
       transport: this.transport,
       thinkingBudgets: this.thinkingBudgets,
       maxRetryDelayMs: this.maxRetryDelayMs,
+      retryPolicy: this.retryPolicy,
       identity: this.identity,
       toolExecution: this.toolExecution,
       beforeToolCall: this.beforeToolCall,
@@ -8834,6 +9103,9 @@ var Agent = class {
         break;
       case "message_update":
         this._state.streamingMessage = event.message;
+        break;
+      case "message_retry":
+        this._state.streamingMessage = void 0;
         break;
       case "message_end":
         this._state.streamingMessage = void 0;
@@ -9969,6 +10241,20 @@ var TrustStore = class {
 // ../agent/src/persistence.ts
 import * as fs9 from "node:fs";
 import * as path7 from "node:path";
+function fenceForContent(text) {
+  let maxRun = 2;
+  for (const match of text.matchAll(/`+/g)) {
+    if (match[0].length > maxRun) maxRun = match[0].length;
+  }
+  return "`".repeat(Math.max(3, maxRun + 1));
+}
+function wrapCodeFence(text, lang = "") {
+  const clean = text.replace(/\r\n/g, "\n");
+  const fence = fenceForContent(clean);
+  return `${fence}${lang}
+${clean}
+${fence}`;
+}
 var SessionStore = class {
   dir;
   maxSnapshots;
@@ -9997,7 +10283,9 @@ var SessionStore = class {
   /** 全量落盘当前会话（每条消息一行 JSON） */
   save(messages) {
     const body = messages.map((m) => JSON.stringify(m)).join("\n") + "\n";
-    fs9.writeFileSync(this.sessionFile, body, "utf8");
+    const tmp = `${this.sessionFile}.tmp`;
+    fs9.writeFileSync(tmp, body, "utf8");
+    fs9.renameSync(tmp, this.sessionFile);
   }
   /** 打一个快照备份；超出上限时丢弃最旧的 */
   backup(messages, tag = "manual") {
@@ -10027,11 +10315,13 @@ var SessionStore = class {
       fs9.rmSync(path7.join(this.dir, "snapshots", oldest));
     }
   }
-  /** 导出为 Markdown 文本 */
+  /** 导出为安全规范的 Markdown 文本（兼容超长内容、嵌套代码块、工具输出与错误信息） */
   exportMarkdown(messages) {
+    const exportTime = (/* @__PURE__ */ new Date()).toLocaleString("zh-CN", { hour12: false });
+    const visibleCount = messages.filter((m) => m.role !== "system").length;
     const lines = [
       "# \u5BF9\u8BDD\u5386\u53F2\u5BFC\u51FA",
-      `> \u5BFC\u51FA\u65F6\u95F4\uFF1A${(/* @__PURE__ */ new Date()).toLocaleString("zh-CN", { hour12: false })}`,
+      `> \u5BFC\u51FA\u65F6\u95F4\uFF1A${exportTime} \xB7 \u5171 ${visibleCount} \u6761\u8BB0\u5F55`,
       ""
     ];
     for (const m of messages) {
@@ -10039,33 +10329,51 @@ var SessionStore = class {
       const ts = typeof m.timestamp === "number" ? new Date(m.timestamp).toLocaleString("zh-CN", { hour12: false }) : "";
       const timeSuffix = ts ? `\uFF08${ts}\uFF09` : "";
       if (m.role === "user") {
+        const body = textOf(m);
+        const imageCount = Array.isArray(m.content) ? m.content.filter((b) => b?.type === "image").length : 0;
+        const extra = imageCount > 0 ? `
+
+> \u9644\u5E26 ${imageCount} \u5F20\u56FE\u7247` : "";
         lines.push(`## \u7528\u6237${timeSuffix}
 
-${textOf(m)}`, "");
+${body || "\uFF08\u7A7A\u5185\u5BB9\uFF09"}${extra}`, "");
       } else if (m.role === "assistant") {
         const parts = [];
         for (const b of m.content ?? []) {
-          if (b.type === "thinking" && b.thinking?.trim()) {
-            parts.push(`<details><summary>\u601D\u8003\u8FC7\u7A0B</summary>
+          if (b?.type === "thinking" && typeof b.thinking === "string" && b.thinking.trim()) {
+            parts.push(`<details>
+<summary>\u601D\u8003\u8FC7\u7A0B</summary>
 
-${b.thinking}
+${b.thinking.trim()}
 
 </details>`);
-          } else if (b.type === "text" && b.text.trim()) {
-            parts.push(b.text);
-          } else if (b.type === "toolCall") {
-            parts.push(`> \u8C03\u7528\u5DE5\u5177 \`${b.name}\`\uFF1A\`${JSON.stringify(b.arguments)}\``);
+          } else if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) {
+            parts.push(b.text.trim());
+          } else if (b?.type === "toolCall") {
+            let argsStr = "";
+            try {
+              argsStr = JSON.stringify(b.arguments ?? {});
+            } catch {
+              argsStr = String(b.arguments ?? "");
+            }
+            parts.push(`> \u8C03\u7528\u5DE5\u5177 \`${b.name}\`
+
+${wrapCodeFence(argsStr, "json")}`);
           }
+        }
+        if (typeof m.errorMessage === "string" && m.errorMessage.trim()) {
+          parts.push(`> **\u6267\u884C\u4E2D\u65AD / \u9519\u8BEF**\uFF1A${m.errorMessage.trim()}`);
         }
         if (parts.length) lines.push(`## \u52A9\u624B${timeSuffix}
 
 ${parts.join("\n\n")}`, "");
       } else if (m.role === "toolResult") {
-        lines.push(`> \u5DE5\u5177\u7ED3\u679C \`${m.toolName ?? ""}\`${m.isError ? "\uFF08\u5931\u8D25\uFF09" : ""}
+        const toolName = m.toolName ?? "tool";
+        const statusLabel = m.isError ? "\uFF08\u5931\u8D25\uFF09" : "\uFF08\u6210\u529F\uFF09";
+        const resultText = textOf(m) || "\uFF08\u65E0\u6587\u672C\u8F93\u51FA\uFF09";
+        lines.push(`### \u5DE5\u5177\u7ED3\u679C \`${toolName}\`${statusLabel}
 
-\`\`\`
-${textOf(m)}
-\`\`\``, "");
+${wrapCodeFence(resultText)}`, "");
       }
     }
     return lines.join("\n");
@@ -10079,7 +10387,8 @@ ${textOf(m)}
 function textOf(m) {
   const c = m.content;
   if (typeof c === "string") return c;
-  return (c ?? []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+  if (!Array.isArray(c)) return "";
+  return c.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n");
 }
 
 // ../agent/src/stats.ts
@@ -10124,31 +10433,91 @@ var StatsLogger = class {
 
 // ../agent/src/tool-runner.ts
 var MUTATING = /* @__PURE__ */ new Set(["write", "edit", "bash"]);
+var TRANSIENT_TOOL_ERR_RE = /\b(EAGAIN|EBUSY|EMFILE|ENFILE|ETIMEDOUT|ECONNRESET|EPIPE|temporarily unavailable)\b/i;
+function sleep2(ms, signal) {
+  return new Promise((resolve8) => {
+    if (signal?.aborted) {
+      resolve8();
+      return;
+    }
+    const t = setTimeout(resolve8, ms);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(t);
+        resolve8();
+      },
+      { once: true }
+    );
+  });
+}
+function extractResultText(res) {
+  return (res.content ?? []).filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n");
+}
 function wrapTool(tool, opts) {
   const timeoutMs = opts.defaultTimeoutMs ?? 6e4;
   const mutating = MUTATING.has(tool.name);
+  const maxTransientRetries = mutating ? 0 : 2;
   return {
     ...tool,
     async execute(toolCallId, params, signal, onUpdate) {
       if (mutating) {
         const allowed = await opts.trust.ensureTrusted(opts.cwd, opts.confirm);
         if (!allowed) {
+          const errMsg = `\u76EE\u5F55\u672A\u88AB\u4FE1\u4EFB\uFF0C\u5DE5\u5177 ${tool.name} \u5DF2\u88AB\u62E6\u622A\u3002`;
+          opts.onToolDone?.(tool.name, params ?? {}, false, errMsg);
           return {
-            content: [{ type: "text", text: `\u76EE\u5F55\u672A\u88AB\u4FE1\u4EFB\uFF0C\u5DE5\u5177 ${tool.name} \u5DF2\u88AB\u62E6\u622A\u3002` }],
-            details: { blocked: true },
+            content: [{ type: "text", text: errMsg }],
+            details: { blocked: true, recoverable: false },
             isError: true
           };
         }
       }
-      const ac = new AbortController();
-      const timeout = setTimeout(() => ac.abort(new Error(`\u5DE5\u5177 ${tool.name} \u6267\u884C\u8D85\u65F6\uFF08${timeoutMs}ms\uFF09`)), timeoutMs);
-      const onAbort = () => ac.abort();
-      signal?.addEventListener("abort", onAbort);
-      try {
-        return await tool.execute(toolCallId, params, ac.signal, onUpdate);
-      } finally {
-        clearTimeout(timeout);
-        signal?.removeEventListener("abort", onAbort);
+      let attempt = 0;
+      while (true) {
+        const ac = new AbortController();
+        const timeout = setTimeout(
+          () => ac.abort(new Error(`\u5DE5\u5177 ${tool.name} \u6267\u884C\u8D85\u65F6\uFF08${timeoutMs}ms\uFF09`)),
+          timeoutMs
+        );
+        const onAbort = () => ac.abort(signal?.reason);
+        signal?.addEventListener("abort", onAbort, { once: true });
+        try {
+          const res = await tool.execute(toolCallId, params, ac.signal, onUpdate);
+          const isErr = Boolean(res?.isError);
+          const errText = isErr ? extractResultText(res) : void 0;
+          if (isErr && !signal?.aborted && attempt < maxTransientRetries && TRANSIENT_TOOL_ERR_RE.test(errText || "")) {
+            attempt += 1;
+            await sleep2(250 * attempt, signal);
+            continue;
+          }
+          opts.onToolDone?.(tool.name, params ?? {}, !isErr, errText);
+          return res;
+        } catch (err) {
+          if (signal?.aborted) {
+            throw err;
+          }
+          const msg = err instanceof Error ? err.message : String(err);
+          if (attempt < maxTransientRetries && TRANSIENT_TOOL_ERR_RE.test(msg)) {
+            attempt += 1;
+            await sleep2(250 * attempt, signal);
+            continue;
+          }
+          opts.onToolDone?.(tool.name, params ?? {}, false, msg);
+          return {
+            content: [
+              {
+                type: "text",
+                text: `\u5DE5\u5177 ${tool.name} \u6267\u884C\u5F02\u5E38\uFF08\u53EF\u6062\u590D\uFF09\uFF1A${msg}\u3002\u8BF7\u68C0\u67E5\u53C2\u6570\u6216\u6362\u7528\u5176\u4ED6\u65B9\u6CD5\u7EE7\u7EED\u63A8\u8FDB\u4EFB\u52A1\u3002`
+              }
+            ],
+            details: { recoverable: true, toolName: tool.name, error: msg },
+            isError: true
+          };
+        } finally {
+          clearTimeout(timeout);
+          signal?.removeEventListener("abort", onAbort);
+        }
       }
     }
   };
@@ -10278,35 +10647,90 @@ function filterToolsByMode(tools, mode) {
 // ../agent/src/custom-models.ts
 import * as fs11 from "node:fs";
 import * as path9 from "node:path";
+import { createHash as createHash2 } from "node:crypto";
 var CUSTOM_PROVIDER_PREFIX = "custom:";
-function customProviderId(id) {
-  return CUSTOM_PROVIDER_PREFIX + id;
+function customProviderId(configIdOrModelId) {
+  return CUSTOM_PROVIDER_PREFIX + configIdOrModelId;
 }
 function modelsFile(dataDir) {
   return path9.join(dataDir, "models.json");
+}
+function normalizeUrl(url) {
+  return url.trim().replace(/\/+$/, "").toLowerCase();
+}
+function normalizeApiKey(key) {
+  return (key ?? "").trim();
+}
+function generateCustomConfigId(modelId, existingIds) {
+  const slug = modelId.trim().replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 32) || "model";
+  let idx = 1;
+  if (!existingIds.has(slug)) {
+    return slug;
+  }
+  while (existingIds.has(`${slug}#${idx}`)) {
+    idx += 1;
+  }
+  return `${slug}#${idx}`;
+}
+function ensureCustomConfigIds(entries2) {
+  const used = /* @__PURE__ */ new Set();
+  return entries2.map((entry, idx) => {
+    let cid = typeof entry.configId === "string" ? entry.configId.trim() : "";
+    if (!cid || used.has(cid)) {
+      const cleanId = entry.id.trim();
+      if (!used.has(cleanId) && !entries2.some((other, oIdx) => oIdx !== idx && other.configId?.trim() === cleanId)) {
+        cid = cleanId;
+      } else {
+        const hash = createHash2("sha1").update(`${entry.id}|${entry.baseUrl}|${entry.apiKey ?? ""}|${idx}`).digest("hex").slice(0, 6);
+        cid = `${cleanId.slice(0, 28)}-${hash}`;
+        while (used.has(cid)) {
+          cid = `${cid}-x`;
+        }
+      }
+    }
+    used.add(cid);
+    return {
+      ...entry,
+      configId: cid
+    };
+  });
+}
+function isDuplicateCustomModelConfig(entries2, candidate, ignoreConfigId) {
+  const cId = candidate.id.trim();
+  const cUrl = normalizeUrl(candidate.baseUrl);
+  const cKey = normalizeApiKey(candidate.apiKey);
+  return entries2.some((item) => {
+    if (ignoreConfigId && item.configId === ignoreConfigId) return false;
+    return item.id.trim() === cId && normalizeUrl(item.baseUrl) === cUrl && normalizeApiKey(item.apiKey) === cKey;
+  });
 }
 function loadCustomModels(dataDir) {
   try {
     const raw = fs11.readFileSync(modelsFile(dataDir), "utf8");
     const parsed = JSON.parse(raw);
     const models = Array.isArray(parsed?.models) ? parsed.models : [];
-    return models.filter((m) => typeof m?.id === "string" && typeof m?.baseUrl === "string");
+    const valid = models.filter((m) => typeof m?.id === "string" && typeof m?.baseUrl === "string");
+    return ensureCustomConfigIds(valid);
   } catch {
     return [];
   }
 }
 function saveCustomModels(dataDir, entries2) {
+  const normalized = ensureCustomConfigIds(entries2);
   fs11.mkdirSync(dataDir, { recursive: true });
   const file = modelsFile(dataDir);
   const tmp = file + ".tmp";
-  fs11.writeFileSync(tmp, JSON.stringify({ models: entries2 }, null, "	") + "\n", "utf8");
+  fs11.writeFileSync(tmp, JSON.stringify({ models: normalized }, null, "	") + "\n", "utf8");
   fs11.renameSync(tmp, file);
+  return normalized;
 }
 function buildCustomProvider(entry) {
-  const providerId = customProviderId(entry.id);
+  const cid = entry.configId?.trim() || entry.id.trim();
+  const providerId = customProviderId(cid);
+  const displayName = entry.name?.trim() || entry.id;
   const model2 = {
     id: entry.id,
-    name: entry.name || entry.id,
+    name: displayName,
     api: "openai-completions",
     provider: providerId,
     baseUrl: entry.baseUrl,
@@ -10318,11 +10742,11 @@ function buildCustomProvider(entry) {
   };
   return createProvider({
     id: providerId,
-    name: entry.name || entry.id,
+    name: displayName,
     baseUrl: entry.baseUrl,
     auth: {
       apiKey: {
-        name: `${entry.name || entry.id} API Key`,
+        name: `${displayName} API Key`,
         resolve: async () => ({
           auth: { apiKey: entry.apiKey || "not-needed" },
           source: ".mini-pi/models.json"
@@ -10334,6 +10758,7 @@ function buildCustomProvider(entry) {
   });
 }
 function syncCustomProviders(models, entries2) {
+  const normalized = ensureCustomConfigIds(entries2);
   for (const provider2 of models.getProviders()) {
     if (String(provider2.id).startsWith(CUSTOM_PROVIDER_PREFIX)) {
       try {
@@ -10342,11 +10767,11 @@ function syncCustomProviders(models, entries2) {
       }
     }
   }
-  for (const entry of entries2) {
+  for (const entry of normalized) {
     try {
       models.setProvider(buildCustomProvider(entry));
     } catch (err) {
-      console.warn(`[custom-models] \u6CE8\u518C ${entry.id} \u5931\u8D25:`, err.message);
+      console.warn(`[custom-models] \u6CE8\u518C ${entry.id} (${entry.configId}) \u5931\u8D25:`, err.message);
     }
   }
 }
@@ -10410,6 +10835,1112 @@ function guardToolsSandbox(tools, root) {
   }));
 }
 
+// ../agent/src/ai-logger.ts
+import * as fs12 from "node:fs";
+import * as path11 from "node:path";
+var SENSITIVE_KEY_RE = /(api[-_]?key|token|authorization|secret|password|passwd|cookie|credential)/i;
+var BEARER_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi;
+var SK_RE = /\b(sk-[A-Za-z0-9_-]{8,})/g;
+var URL_CRED_RE = /(https?:\/\/[^:\s/]+:)([^@\s/]+)(@)/gi;
+var KV_SECRET_RE = /((?:api[_-]?key|token|secret|password)\s*[:=]\s*["']?)([^\s"',;}{]+)/gi;
+function redactText(raw) {
+  return raw.replace(BEARER_RE, "$1[REDACTED]").replace(SK_RE, "sk-[REDACTED]").replace(URL_CRED_RE, "$1[REDACTED]$3").replace(KV_SECRET_RE, "$1[REDACTED]");
+}
+function sanitizeLogValue(value, depth = 0) {
+  if (value === null || value === void 0) return value;
+  if (depth > 6) return "[max-depth]";
+  if (typeof value === "string") {
+    const cleaned = redactText(value);
+    return cleaned.length > 2e3 ? `${cleaned.slice(0, 1200)}...[truncated ${cleaned.length} chars]` : cleaned;
+  }
+  if (typeof value === "number" || typeof value === "boolean") return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 40).map((item) => sanitizeLogValue(item, depth + 1));
+  }
+  if (typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (SENSITIVE_KEY_RE.test(k)) {
+        out[k] = v ? "[REDACTED]" : "";
+      } else {
+        out[k] = sanitizeLogValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return String(value);
+}
+function localDateStamp(now = /* @__PURE__ */ new Date()) {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+var AiExecutionLogger = class {
+  aiDir;
+  constructor(dataDir) {
+    this.aiDir = path11.join(dataDir, "logs", "ai");
+    fs12.mkdirSync(this.aiDir, { recursive: true });
+  }
+  log(level, event, detail) {
+    try {
+      const now = /* @__PURE__ */ new Date();
+      const date = localDateStamp(now);
+      const file = path11.join(this.aiDir, `${date}-ai.log`);
+      fs12.mkdirSync(this.aiDir, { recursive: true });
+      const safeDetail = detail ? sanitizeLogValue(detail) : void 0;
+      const payload = safeDetail !== void 0 ? ` ${JSON.stringify(safeDetail)}` : "";
+      const line = `[${now.toISOString()}] [${level}] [AI:${event}]${payload}
+`;
+      fs12.appendFileSync(file, line, "utf8");
+    } catch {
+    }
+  }
+};
+
+// ../agent/src/task-checkpoint.ts
+import * as fs13 from "node:fs";
+import * as path12 from "node:path";
+var CONTINUATION_EXACT_RE = /^(继续|接着|接着做|继续做|继续执行|往下|往下做|继续完成|恢复|接着刚才|刚才那个|continue|go on|keep going|resume|proceed|carry on)([!！。.\s]*)$/i;
+var CONTINUATION_PHRASE_RE = /^(请)?(继续|接着|恢复|帮我继续|继续完成|继续刚才|continue|resume|keep going|go ahead)/i;
+function isContinuationInstruction(text) {
+  const clean = text.trim();
+  if (!clean) return false;
+  if (CONTINUATION_EXACT_RE.test(clean)) return true;
+  return clean.length <= 36 && CONTINUATION_PHRASE_RE.test(clean);
+}
+function summarizeArgs(name, args) {
+  if (typeof args.path === "string" && args.path.trim()) return args.path.trim();
+  if (name === "bash" && typeof args.command === "string") return args.command.slice(0, 80);
+  if (name === "grep" && typeof args.pattern === "string") return args.pattern.slice(0, 60);
+  return "";
+}
+var TaskCheckpointStore = class {
+  file;
+  current = null;
+  constructor(dataDir) {
+    fs13.mkdirSync(dataDir, { recursive: true });
+    this.file = path12.join(dataDir, "task-checkpoint.json");
+    this.current = this.loadFromDisk();
+    if (this.current && this.current.status === "running") {
+      this.current.status = "interrupted";
+      this.current.interruptedAt = Date.now();
+      this.current.interruptReason = "\u670D\u52A1\u5728\u4EFB\u52A1\u6267\u884C\u671F\u95F4\u91CD\u542F\u6216\u610F\u5916\u9000\u51FA";
+      this.current.interruptionPoint = this.current.interruptionPoint || "process_terminated";
+      this.save();
+    }
+  }
+  loadFromDisk() {
+    try {
+      if (!fs13.existsSync(this.file)) return null;
+      const parsed = JSON.parse(fs13.readFileSync(this.file, "utf8"));
+      if (!parsed || typeof parsed.goal !== "string") return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+  save() {
+    try {
+      if (!this.current) {
+        if (fs13.existsSync(this.file)) fs13.rmSync(this.file, { force: true });
+        return;
+      }
+      const tmp = `${this.file}.tmp`;
+      fs13.writeFileSync(tmp, JSON.stringify(this.current, null, 2) + "\n", "utf8");
+      fs13.renameSync(tmp, this.file);
+    } catch {
+    }
+  }
+  getSnapshot() {
+    return this.current ? { ...this.current, completedSteps: [...this.current.completedSteps], pendingSteps: [...this.current.pendingSteps], touchedFiles: [...this.current.touchedFiles] } : null;
+  }
+  startTask(goal, userMessageSeq, reuseExisting = false) {
+    const now = Date.now();
+    if (reuseExisting && this.current && (this.current.status === "interrupted" || this.current.status === "loop_aborted")) {
+      this.current.status = "running";
+      this.current.updatedAt = now;
+      this.current.interruptedAt = void 0;
+      this.current.interruptReason = void 0;
+      this.save();
+      return this.getSnapshot();
+    }
+    this.current = {
+      taskId: `task-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      goal: goal.trim().slice(0, 600),
+      status: "running",
+      userMessageSeq,
+      startedAt: now,
+      updatedAt: now,
+      completedSteps: [],
+      pendingSteps: [],
+      touchedFiles: [],
+      autoCorrectionAttempts: 0
+    };
+    this.save();
+    return this.getSnapshot();
+  }
+  recordToolStep(toolName, args, ok, errorText) {
+    if (!this.current) return;
+    const target = summarizeArgs(toolName, args);
+    const summary = `${toolName}${target ? `(${target})` : ""} -> ${ok ? "\u6210\u529F" : `\u5931\u8D25${errorText ? `: ${errorText.slice(0, 120)}` : ""}`}`;
+    this.current.completedSteps.push({
+      tool: toolName,
+      target: target || void 0,
+      summary,
+      ok,
+      ts: Date.now()
+    });
+    if (this.current.completedSteps.length > 40) {
+      this.current.completedSteps = this.current.completedSteps.slice(-40);
+    }
+    if (ok && (toolName === "write" || toolName === "edit") && target && !this.current.touchedFiles.includes(target)) {
+      this.current.touchedFiles.push(target);
+    }
+    this.current.interruptionPoint = ok ? `after_${toolName}${target ? `:${target}` : ""}` : `failed_${toolName}${target ? `:${target}` : ""}`;
+    this.current.updatedAt = Date.now();
+    this.save();
+  }
+  setPendingSteps(steps) {
+    if (!this.current) return;
+    this.current.pendingSteps = steps.filter(Boolean).slice(0, 12);
+    this.current.updatedAt = Date.now();
+    this.save();
+  }
+  incrementAutoCorrection() {
+    if (!this.current) return 0;
+    this.current.autoCorrectionAttempts += 1;
+    this.current.updatedAt = Date.now();
+    this.save();
+    return this.current.autoCorrectionAttempts;
+  }
+  markInterrupted(reason, point, status = "interrupted") {
+    if (!this.current) return;
+    const now = Date.now();
+    this.current.status = status;
+    this.current.interruptedAt = now;
+    this.current.updatedAt = now;
+    this.current.interruptReason = reason.slice(0, 400);
+    if (point) this.current.interruptionPoint = point;
+    this.current.lastError = reason.slice(0, 400);
+    this.save();
+  }
+  markCompleted() {
+    if (!this.current) return;
+    this.current.status = "completed";
+    this.current.updatedAt = Date.now();
+    this.current.pendingSteps = [];
+    this.current.interruptReason = void 0;
+    this.save();
+  }
+  clear() {
+    this.current = null;
+    this.save();
+  }
+  /**
+   * 评估用户“继续”指令应该关联到哪一个任务，并在置信度不足时拒绝盲目关联无关旧任务。
+   */
+  analyzeContinuation(userInput, messages, forceContinue = false) {
+    const isCont = forceContinue || isContinuationInstruction(userInput);
+    if (!isCont) {
+      return { isContinuation: false, confidence: "low", reason: "\u975E\u7EED\u63A5\u578B\u6307\u4EE4", shouldClarify: false };
+    }
+    if (this.current && (this.current.status === "interrupted" || this.current.status === "loop_aborted")) {
+      return {
+        isContinuation: true,
+        confidence: "high",
+        reason: `\u547D\u4E2D\u5DF2\u4FDD\u5B58\u7684\u4E2D\u65AD\u4EFB\u52A1\u68C0\u67E5\u70B9\uFF08${this.current.status}\uFF09`,
+        checkpoint: this.getSnapshot(),
+        targetUserSeq: this.current.userMessageSeq,
+        shouldClarify: false
+      };
+    }
+    const nonSystem = messages.filter((m) => m.role !== "system");
+    let lastUserIdx = -1;
+    let userSeq = -1;
+    for (let i = 0; i < nonSystem.length; i++) {
+      if (nonSystem[i].role === "user") {
+        lastUserIdx = i;
+        userSeq += 1;
+      }
+    }
+    if (lastUserIdx < 0) {
+      return {
+        isContinuation: true,
+        confidence: "low",
+        reason: "\u5F53\u524D\u4F1A\u8BDD\u6CA1\u6709\u4EFB\u4F55\u5386\u53F2\u4EFB\u52A1\u8BB0\u5F55",
+        shouldClarify: true
+      };
+    }
+    const lastTail = nonSystem.slice(lastUserIdx);
+    const lastUserText = contentText(nonSystem[lastUserIdx].content ?? []).trim();
+    const lastAssistant = [...lastTail].reverse().find((m) => m.role === "assistant");
+    const hasErrorOrAborted = lastAssistant && (lastAssistant.stopReason === "error" || lastAssistant.stopReason === "aborted");
+    const hasPendingToolCall = lastTail[lastTail.length - 1]?.role === "toolResult" || (lastAssistant?.content ?? []).some((b) => b.type === "toolCall");
+    const lastText = lastAssistant ? contentText(lastAssistant.content ?? []).trim() : "";
+    const looksIncompletePlan = /(接下来|下一步|待办|尚未完成|请稍等|需要继续|未完成|TODO|next step)/i.test(lastText) || !lastAssistant;
+    if (hasErrorOrAborted || hasPendingToolCall && lastAssistant?.stopReason === "toolUse" || !lastAssistant) {
+      const derived = {
+        taskId: `derived-${Date.now()}`,
+        goal: lastUserText.slice(0, 500),
+        status: "interrupted",
+        userMessageSeq: userSeq,
+        startedAt: Number(nonSystem[lastUserIdx].timestamp ?? Date.now()),
+        updatedAt: Date.now(),
+        interruptedAt: Date.now(),
+        interruptReason: lastAssistant?.errorMessage || "\u4E0A\u4E00\u8F6E\u54CD\u5E94\u672A\u6B63\u5E38\u6536\u5C3E",
+        interruptionPoint: hasPendingToolCall ? "after_tool_execution" : "assistant_response",
+        completedSteps: [],
+        pendingSteps: [],
+        touchedFiles: [],
+        autoCorrectionAttempts: 0
+      };
+      return {
+        isContinuation: true,
+        confidence: "high",
+        reason: "\u6700\u8FD1\u4E00\u8F6E\u4EFB\u52A1\u5B58\u5728\u672A\u5B8C\u6210\u5DE5\u5177\u8C03\u7528\u6216\u5F02\u5E38\u7EC8\u6B62",
+        checkpoint: derived,
+        targetUserSeq: userSeq,
+        shouldClarify: false
+      };
+    }
+    if (looksIncompletePlan && !isContinuationInstruction(lastUserText)) {
+      const derived = {
+        taskId: `derived-${Date.now()}`,
+        goal: lastUserText.slice(0, 500),
+        status: "interrupted",
+        userMessageSeq: userSeq,
+        startedAt: Number(nonSystem[lastUserIdx].timestamp ?? Date.now()),
+        updatedAt: Date.now(),
+        interruptReason: "\u4E0A\u4E00\u8F6E\u56DE\u590D\u5305\u542B\u672A\u5B8C\u7ED3\u7684\u540E\u7EED\u6B65\u9AA4",
+        interruptionPoint: "assistant_plan_pause",
+        completedSteps: [],
+        pendingSteps: [],
+        touchedFiles: [],
+        autoCorrectionAttempts: 0
+      };
+      return {
+        isContinuation: true,
+        confidence: "medium",
+        reason: "\u6700\u8FD1\u4E00\u8F6E\u56DE\u590D\u4F3C\u4E4E\u5904\u4E8E\u5206\u6BB5/\u6682\u505C\u72B6\u6001",
+        checkpoint: derived,
+        targetUserSeq: userSeq,
+        shouldClarify: false
+      };
+    }
+    return {
+      isContinuation: true,
+      confidence: "low",
+      reason: "\u5F53\u524D\u6CA1\u6709\u660E\u786E\u672A\u5B8C\u6210\u6216\u5DF2\u4E2D\u65AD\u7684\u4EFB\u52A1\uFF0C\u65E0\u6CD5\u9AD8\u7F6E\u4FE1\u5EA6\u5224\u65AD\u201C\u7EE7\u7EED\u201D\u6307\u4EE3\u54EA\u9879\u5386\u53F2\u4EFB\u52A1",
+      shouldClarify: true
+    };
+  }
+  /** 格式化检查点为供 Prompt 模板填充的结构化恢复说明 */
+  formatRecoveryBlock(checkpoint, reasonNote) {
+    const lines = [
+      `- \u4EFB\u52A1 ID\uFF1A${checkpoint.taskId}`,
+      `- \u539F\u59CB\u4EFB\u52A1\u76EE\u6807\uFF1A${checkpoint.goal}`,
+      `- \u5F53\u524D\u72B6\u6001\uFF1A${checkpoint.status}${checkpoint.interruptReason ? `\uFF08\u539F\u56E0\uFF1A${checkpoint.interruptReason}\uFF09` : ""}`
+    ];
+    if (checkpoint.interruptionPoint) {
+      lines.push(`- \u7CBE\u786E\u4E2D\u65AD\u70B9\uFF1A${checkpoint.interruptionPoint}`);
+    }
+    if (checkpoint.touchedFiles.length) {
+      lines.push(`- \u5DF2\u4FEE\u6539/\u751F\u6210\u6587\u4EF6\uFF1A${checkpoint.touchedFiles.join("\u3001")}`);
+    }
+    if (checkpoint.completedSteps.length) {
+      const recentSteps = checkpoint.completedSteps.slice(-10).map((s, idx) => `  ${idx + 1}. ${s.summary}`);
+      lines.push("- \u5DF2\u5B8C\u6210\u6B65\u9AA4\uFF08\u5207\u52FF\u65E0\u6545\u91CD\u590D\u6267\u884C\uFF09\uFF1A\n" + recentSteps.join("\n"));
+    }
+    if (checkpoint.pendingSteps.length) {
+      lines.push("- \u5F85\u5B8C\u6210\u6B65\u9AA4\uFF1A\n" + checkpoint.pendingSteps.map((s) => `  - ${s}`).join("\n"));
+    }
+    if (reasonNote) {
+      lines.push(`- \u6062\u590D\u8981\u6C42\uFF1A${reasonNote}`);
+    } else {
+      lines.push("- \u6062\u590D\u8981\u6C42\uFF1A\u8BF7\u76F4\u63A5\u4ECE\u4E0A\u8FF0\u4E2D\u65AD\u70B9\u4E0E\u672A\u5B8C\u6210\u90E8\u5206\u8854\u63A5\u6267\u884C\uFF0C\u907F\u514D\u91CD\u590D\u5DF2\u6210\u529F\u6B65\u9AA4\uFF0C\u4E5F\u4E0D\u8981\u9057\u6F0F\u672A\u5B8C\u6210\u73AF\u8282\u3002");
+    }
+    return lines.join("\n");
+  }
+};
+
+// ../agent/src/prompt-template.ts
+import * as fs14 from "node:fs";
+import * as path13 from "node:path";
+var PROMPT_PLACEHOLDERS = [
+  {
+    key: "user_input",
+    token: "{{user_input}}",
+    required: true,
+    description: "\u7528\u6237\u672C\u8F6E\u8F93\u5165\u7684\u539F\u59CB\u95EE\u9898\u6587\u672C\uFF08\u4FDD\u7559\u539F\u610F\uFF0C\u4E0D\u505A\u6539\u5199\uFF09"
+  },
+  {
+    key: "task_recovery",
+    token: "{{task_recovery}}",
+    required: false,
+    description: "\u4EFB\u52A1\u4E2D\u65AD\u6216\u9700\u8981\u7EED\u63A5\u65F6\u6CE8\u5165\u7684\u539F\u76EE\u6807\u3001\u5DF2\u5B8C\u6210\u6B65\u9AA4\u3001\u4E2D\u65AD\u70B9\u4E0E\u5F85\u529E\u5217\u8868"
+  },
+  {
+    key: "retrieved_history",
+    token: "{{retrieved_history}}",
+    required: false,
+    description: "\u7CFB\u7EDF\u6309\u76F8\u5173\u6027\u4E0E\u8FD1\u671F\u672A\u5B8C\u6210\u4F18\u5148\u7EA7\u52A8\u6001\u68C0\u7D22\u51FA\u7684\u5386\u53F2\u4EFB\u52A1\u4E0A\u4E0B\u6587"
+  },
+  {
+    key: "external_dependencies",
+    token: "{{external_dependencies}}",
+    required: false,
+    description: "\u672C\u8F6E\u7528\u6237\u5728\u8F93\u5165\u6846\u663E\u5F0F\u9644\u52A0\u7684\u6587\u4EF6\u3001\u76EE\u5F55\u3001\u4EE3\u7801\u7247\u6BB5\u4E0E\u56FE\u7247\u8DEF\u5F84\uFF08\u4E0E\u5386\u53F2\u68C0\u7D22\u9694\u79BB\uFF09"
+  }
+];
+var DEFAULT_PROMPT_TEMPLATE = [
+  "### [\u4EFB\u52A1\u6062\u590D\u4E0E\u7EED\u63A5\u4E0A\u4E0B\u6587]",
+  "{{task_recovery}}",
+  "",
+  "### [\u76F8\u5173\u5386\u53F2\u4EFB\u52A1\u68C0\u7D22]",
+  "{{retrieved_history}}",
+  "",
+  "### [\u7528\u6237\u672C\u8F6E\u663E\u5F0F\u9644\u5E26\u4F9D\u8D56]",
+  "{{external_dependencies}}",
+  "",
+  "### [\u5F53\u524D\u7528\u6237\u8BF7\u6C42]",
+  "{{user_input}}"
+].join("\n");
+var CJK_BIGRAM_RE = /[\u3400-\u9fff]{2,}/g;
+var WORD_RE = /[a-z0-9_.-]{2,}/gi;
+function extractFeatures(text) {
+  const features = /* @__PURE__ */ new Set();
+  const lower = text.toLowerCase();
+  for (const match of lower.matchAll(WORD_RE)) {
+    features.add(match[0]);
+  }
+  for (const match of lower.matchAll(CJK_BIGRAM_RE)) {
+    const seg = match[0];
+    if (seg.length === 2) {
+      features.add(seg);
+    } else {
+      for (let i = 0; i < seg.length - 1; i++) {
+        features.add(seg.slice(i, i + 2));
+      }
+    }
+  }
+  return features;
+}
+function extractFilesFromMessages(msgs) {
+  const files = /* @__PURE__ */ new Set();
+  for (const m of msgs) {
+    if (m.role === "assistant") {
+      for (const b of m.content ?? []) {
+        if (b.type === "toolCall" && typeof b.arguments?.path === "string") {
+          files.add(b.arguments.path.replace(/\\/g, "/"));
+        }
+      }
+    } else if (m.role === "user") {
+      const txt = contentText(m.content);
+      for (const match of txt.matchAll(/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+/g)) {
+        files.add(match[0]);
+      }
+    }
+  }
+  return files;
+}
+function segmentEpisodes(messages) {
+  const nonSystem = messages.filter((m) => m.role !== "system");
+  const episodes = [];
+  let currentStart = -1;
+  let seq = -1;
+  for (let i = 0; i < nonSystem.length; i++) {
+    if (nonSystem[i].role === "user") {
+      if (currentStart >= 0) {
+        episodes.push(buildEpisode(seq, currentStart, i, nonSystem.slice(currentStart, i)));
+      }
+      currentStart = i;
+      seq += 1;
+    }
+  }
+  if (currentStart >= 0) {
+    episodes.push(buildEpisode(seq, currentStart, nonSystem.length, nonSystem.slice(currentStart)));
+  }
+  return episodes;
+}
+function buildEpisode(userSeq, startIdx, endIdx, msgs) {
+  const userText = contentText(msgs[0]?.content ?? "").trim();
+  const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
+  const interrupted = Boolean(
+    !lastAssistant || lastAssistant.stopReason === "error" || lastAssistant.stopReason === "aborted" || lastAssistant.stopReason === "toolUse" || msgs[msgs.length - 1]?.role === "toolResult"
+  );
+  const completed = Boolean(lastAssistant && lastAssistant.stopReason === "stop");
+  return {
+    userSeq,
+    startIdx,
+    endIdx,
+    goalText: userText,
+    messages: msgs,
+    files: extractFilesFromMessages(msgs),
+    completed,
+    interrupted,
+    tokens: estimateTokens2(msgs)
+  };
+}
+function summarizeEpisode(ep) {
+  const parts = [`[\u5386\u53F2\u8F6E\u6B21 #${ep.userSeq + 1}${ep.interrupted ? " \xB7 \u672A\u5B8C\u7ED3/\u66FE\u4E2D\u65AD" : ep.completed ? " \xB7 \u5DF2\u5B8C\u7ED3" : ""}]`];
+  parts.push(`\u63D0\u95EE\uFF1A${ep.goalText.slice(0, 320)}`);
+  const actions = [];
+  let finalReply = "";
+  for (const m of ep.messages.slice(1)) {
+    if (m.role === "assistant") {
+      for (const b of m.content ?? []) {
+        if (b.type === "toolCall") {
+          const target = typeof b.arguments?.path === "string" ? `(${b.arguments.path})` : "";
+          actions.push(`${b.name}${target}`);
+        } else if (b.type === "text" && b.text?.trim()) {
+          finalReply = b.text.trim();
+        }
+      }
+      if (m.errorMessage) {
+        parts.push(`\u4E2D\u65AD\u9519\u8BEF\uFF1A${String(m.errorMessage).slice(0, 200)}`);
+      }
+    }
+  }
+  if (actions.length) {
+    parts.push(`\u5DE5\u5177\u8F68\u8FF9\uFF1A${[...new Set(actions)].slice(0, 10).join(" -> ")}`);
+  }
+  if (finalReply) {
+    parts.push(`\u9636\u6BB5\u7ED3\u8BBA\uFF1A${finalReply.slice(0, 400)}`);
+  }
+  return parts.join("\n");
+}
+var PromptTemplateManager = class {
+  file;
+  config;
+  constructor(dataDir) {
+    fs14.mkdirSync(dataDir, { recursive: true });
+    this.file = path13.join(dataDir, "prompt-template.json");
+    this.config = this.load();
+  }
+  load() {
+    try {
+      if (fs14.existsSync(this.file)) {
+        const parsed = JSON.parse(fs14.readFileSync(this.file, "utf8"));
+        if (parsed && typeof parsed.template === "string" && parsed.template.trim()) {
+          return {
+            template: parsed.template,
+            updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : (/* @__PURE__ */ new Date()).toISOString(),
+            isDefault: parsed.template.trim() === DEFAULT_PROMPT_TEMPLATE.trim()
+          };
+        }
+      }
+    } catch {
+    }
+    return {
+      template: DEFAULT_PROMPT_TEMPLATE,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      isDefault: true
+    };
+  }
+  getState() {
+    return {
+      template: this.config.template,
+      defaultTemplate: DEFAULT_PROMPT_TEMPLATE,
+      updatedAt: this.config.updatedAt,
+      isDefault: this.config.template.trim() === DEFAULT_PROMPT_TEMPLATE.trim(),
+      placeholders: PROMPT_PLACEHOLDERS,
+      warnings: this.validate(this.config.template).warnings
+    };
+  }
+  validate(template) {
+    const warnings = [];
+    const trimmed = typeof template === "string" ? template.trim() : "";
+    if (!trimmed) {
+      return {
+        valid: false,
+        warnings: ["\u6A21\u677F\u4E0D\u80FD\u4E3A\u7A7A\uFF0C\u5DF2\u81EA\u52A8\u56DE\u9000\u5230\u9ED8\u8BA4\u6A21\u677F"],
+        sanitized: DEFAULT_PROMPT_TEMPLATE
+      };
+    }
+    if (trimmed.length > 16e3) {
+      return {
+        valid: false,
+        warnings: ["\u6A21\u677F\u8FC7\u957F\uFF08\u8D85\u8FC7 16000 \u5B57\u7B26\uFF09"],
+        sanitized: trimmed.slice(0, 16e3)
+      };
+    }
+    let sanitized = trimmed;
+    if (!sanitized.includes("{{user_input}}")) {
+      warnings.push("\u6A21\u677F\u7F3A\u5C11 {{user_input}} \u5360\u4F4D\u7B26\uFF0C\u8BF7\u6C42\u7EC4\u88C5\u65F6\u5C06\u81EA\u52A8\u5728\u672B\u5C3E\u8FFD\u52A0\u7528\u6237\u539F\u95EE\u9898\u4EE5\u786E\u4FDD\u53EF\u7528\u6027");
+    }
+    return { valid: true, warnings, sanitized };
+  }
+  save(template) {
+    const check = this.validate(template);
+    if (!check.valid && !template.trim()) {
+      throw new Error("Prompt \u6A21\u677F\u4E0D\u80FD\u4E3A\u7A7A");
+    }
+    this.config = {
+      template: check.sanitized,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      isDefault: check.sanitized.trim() === DEFAULT_PROMPT_TEMPLATE.trim()
+    };
+    const tmp = `${this.file}.tmp`;
+    fs14.writeFileSync(tmp, JSON.stringify(this.config, null, 2) + "\n", "utf8");
+    fs14.renameSync(tmp, this.file);
+    return this.getState();
+  }
+  reset() {
+    this.config = {
+      template: DEFAULT_PROMPT_TEMPLATE,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      isDefault: true
+    };
+    if (fs14.existsSync(this.file)) {
+      fs14.rmSync(this.file, { force: true });
+    }
+    return this.getState();
+  }
+  formatExternalDependencies(deps) {
+    if (!deps) return "\uFF08\u672C\u8F6E\u672A\u9644\u5E26\u5916\u90E8\u6587\u4EF6\u6216\u4EE3\u7801\u7247\u6BB5\uFF09";
+    const blocks = [];
+    if (deps.refs?.length) {
+      blocks.push(
+        "\u9644\u5E26\u5DE5\u4F5C\u533A\u6587\u4EF6/\u76EE\u5F55\uFF08\u4E0E\u5386\u53F2\u81EA\u52A8\u68C0\u7D22\u9694\u79BB\uFF0C\u6309\u9700\u4F7F\u7528 read \u8BFB\u53D6\uFF09\uFF1A\n" + deps.refs.map((r) => `- ${r.path}${r.kind === "folder" ? "/" : ""}`).join("\n")
+      );
+    }
+    if (deps.selections?.length) {
+      blocks.push(
+        "\u9644\u5E26\u7528\u6237\u6846\u9009\u4EE3\u7801\u7247\u6BB5\uFF1A\n" + deps.selections.map((s) => {
+          const ext = (s.name ?? s.path).split(".").pop() ?? "";
+          return `\`\`\`${ext}
+// ${s.path}:${s.from}-${s.to}
+${s.code}
+\`\`\``;
+        }).join("\n\n")
+      );
+    }
+    if (deps.imagePaths?.length) {
+      blocks.push("\u9644\u5E26\u56FE\u7247\u8DEF\u5F84\uFF1A\n" + deps.imagePaths.map((p) => `- ${p}`).join("\n"));
+    }
+    if (deps.nonVisionImageNotice) {
+      blocks.push("\uFF08\u6CE8\uFF1A\u5F53\u524D\u6A21\u578B\u672A\u542F\u7528\u8BC6\u56FE\u80FD\u529B\uFF0C\u56FE\u7247\u4EE5\u8DEF\u5F84\u6587\u672C\u65B9\u5F0F\u63D0\u4F9B\uFF09");
+    }
+    return blocks.length ? blocks.join("\n\n") : "\uFF08\u672C\u8F6E\u672A\u9644\u5E26\u5916\u90E8\u6587\u4EF6\u6216\u4EE3\u7801\u7247\u6BB5\uFF09";
+  }
+  /**
+   * 基于相关性 + 近期未完成度检索真正相关的历史片段，避免“开头+结尾”机械截取漏掉近期中断任务或误关联旧任务。
+   */
+  retrieveRelevantHistory(userInput, historyMessages, deps, continuation) {
+    const episodes = segmentEpisodes(historyMessages);
+    if (episodes.length === 0) {
+      return "\uFF08\u6682\u65E0\u5386\u53F2\u5BF9\u8BDD\u4E0A\u4E0B\u6587\uFF09";
+    }
+    if (continuation.isContinuation && continuation.shouldClarify) {
+      const recentTitles = episodes.slice(-4).map((ep) => `- \u8F6E\u6B21 #${ep.userSeq + 1}: ${ep.goalText.slice(0, 80)}${ep.completed ? "\uFF08\u5DF2\u5B8C\u7ED3\uFF09" : ""}`).join("\n");
+      return [
+        "\uFF08\u6CE8\u610F\uFF1A\u5F53\u524D\u672A\u68C0\u6D4B\u5230\u9AD8\u7F6E\u4FE1\u5EA6\u7684\u672A\u5B8C\u6210\u6216\u4E2D\u65AD\u4EFB\u52A1\u3002\u8BF7\u52FF\u64C5\u81EA\u5C06\u201C\u7EE7\u7EED\u201D\u7ED1\u5B9A\u5230\u5DF2\u5B8C\u7ED3\u7684\u5386\u53F2\u4EFB\u52A1\uFF0C\u8BF7\u5148\u7B80\u77ED\u5217\u51FA\u6700\u8FD1\u4EFB\u52A1\u5E76\u8BF7\u7528\u6237\u786E\u8BA4\u9700\u8981\u7EE7\u7EED\u54EA\u4E00\u9879\u3002\uFF09",
+        recentTitles ? `\u6700\u8FD1\u5BF9\u8BDD\u6982\u89C8\uFF1A
+${recentTitles}` : ""
+      ].filter(Boolean).join("\n");
+    }
+    const queryFeatures = extractFeatures(userInput);
+    const depFiles = /* @__PURE__ */ new Set([
+      ...deps?.refs?.map((r) => r.path) ?? [],
+      ...deps?.selections?.map((s) => s.path) ?? []
+    ]);
+    const totalEpisodes = episodes.length;
+    const scored = episodes.map((ep, idx) => {
+      let score = 0;
+      const epFeatures = extractFeatures(ep.goalText);
+      if (continuation.targetUserSeq !== void 0 && ep.userSeq === continuation.targetUserSeq) {
+        score += 100;
+      }
+      const recencyWeight = (idx + 1) / totalEpisodes;
+      if (ep.interrupted) score += 25 * recencyWeight;
+      if (idx >= totalEpisodes - 2) score += 12 * recencyWeight;
+      for (const f of depFiles) {
+        if (ep.files.has(f)) score += 30;
+      }
+      let overlap = 0;
+      for (const tok of queryFeatures) {
+        if (epFeatures.has(tok)) overlap += 1;
+      }
+      if (queryFeatures.size > 0) {
+        score += overlap / Math.max(1, Math.min(queryFeatures.size, 8)) * 35;
+      }
+      if (ep.completed && overlap === 0 && idx < totalEpisodes - 2 && !continuation.isContinuation) {
+        score -= 10;
+      }
+      if (ep.completed && overlap === 0 && continuation.isContinuation && continuation.targetUserSeq !== ep.userSeq) {
+        score -= 20;
+      }
+      return { ep, score, overlap };
+    });
+    scored.sort((a, b) => b.score - a.score || b.ep.userSeq - a.ep.userSeq);
+    const minScore = continuation.isContinuation ? 15 : 8;
+    const chosen = [];
+    let tokenBudget = 2200;
+    for (const item of scored) {
+      if (item.score < minScore && chosen.length > 0) continue;
+      if (item.score <= 0 && !isContinuationInstruction(userInput)) continue;
+      const cost = Math.min(item.ep.tokens, 550);
+      if (chosen.length >= 4 || chosen.length > 0 && tokenBudget - cost < 0) break;
+      chosen.push(item.ep);
+      tokenBudget -= cost;
+    }
+    if (!chosen.length) {
+      return "\uFF08\u672A\u68C0\u51FA\u4E0E\u672C\u8F6E\u8BF7\u6C42\u5F3A\u76F8\u5173\u7684\u5386\u53F2\u4EFB\u52A1\u8BB0\u5F55\uFF09";
+    }
+    chosen.sort((a, b) => a.userSeq - b.userSeq);
+    return chosen.map(summarizeEpisode).join("\n\n");
+  }
+  /**
+   * 依据当前模板在请求发送前动态组装内部 Prompt（纯内存态，不入库）。
+   */
+  assembleRequestPrompt(params) {
+    const continuation = params.checkpointStore.analyzeContinuation(
+      params.rawUserInput,
+      params.historyMessages,
+      params.forceContinue
+    );
+    let recoveryText = "\uFF08\u5F53\u524D\u4E3A\u6B63\u5E38\u4EA4\u4E92\uFF0C\u65E0\u4E2D\u65AD\u6062\u590D\u4EFB\u52A1\uFF09";
+    if (continuation.checkpoint) {
+      recoveryText = params.checkpointStore.formatRecoveryBlock(
+        continuation.checkpoint,
+        params.extraRecoveryNote
+      );
+    } else if (continuation.isContinuation && continuation.shouldClarify) {
+      recoveryText = `\u6CE8\u610F\uFF1A\u7528\u6237\u8F93\u5165\u4E86\u7591\u4F3C\u7EED\u63A5\u6307\u4EE4\uFF08\u201C${params.rawUserInput}\u201D\uFF09\uFF0C\u4F46\u7CFB\u7EDF\u68C0\u6D4B\u5230 ${continuation.reason}\u3002\u4E25\u7981\u64C5\u81EA\u5C06\u6B64\u6307\u4EE4\u5173\u8054\u5230\u4E0D\u76F8\u5173\u7684\u5386\u53F2\u4EFB\u52A1\uFF1B\u8BF7\u793C\u8C8C\u5411\u7528\u6237\u786E\u8BA4\u8981\u7EE7\u7EED\u7684\u5177\u4F53\u76EE\u6807\u3002`;
+    } else if (params.extraRecoveryNote) {
+      recoveryText = params.extraRecoveryNote;
+    }
+    const historyText = this.retrieveRelevantHistory(
+      params.rawUserInput,
+      params.historyMessages,
+      params.deps,
+      continuation
+    );
+    const depsText = this.formatExternalDependencies(params.deps);
+    const tpl = this.config.template?.trim() ? this.config.template : DEFAULT_PROMPT_TEMPLATE;
+    let assembled = tpl.replaceAll("{{task_recovery}}", recoveryText).replaceAll("{{retrieved_history}}", historyText).replaceAll("{{external_dependencies}}", depsText).replaceAll("{{user_input}}", params.rawUserInput);
+    if (!tpl.includes("{{user_input}}")) {
+      assembled = `${assembled}
+
+### [\u5F53\u524D\u7528\u6237\u8BF7\u6C42]
+${params.rawUserInput}`;
+    }
+    return { assembledPrompt: assembled, continuation };
+  }
+};
+
+// ../agent/src/reasonix.ts
+import { createHash as createHash3 } from "node:crypto";
+function shaShort(value) {
+  return createHash3("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 12);
+}
+function sortAgentTools(tools) {
+  return [...tools].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+function targetLogarithmicSavingsRatio(turnIndex) {
+  const t = Math.max(1, turnIndex);
+  return Number((0.14 * (Math.log(1 + t) / (Math.log(1 + t) + 1.15))).toFixed(4));
+}
+function stableStringify(val) {
+  if (val === null || val === void 0) return String(val);
+  if (typeof val !== "object") return JSON.stringify(val);
+  if (Array.isArray(val)) return `[${val.map(stableStringify).join(",")}]`;
+  const keys = Object.keys(val).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(val[k])}`).join(",")}}`;
+}
+function jaccardSimilarity(a, b) {
+  const cleanA = a.toLowerCase().replace(/\s+/g, " ").trim();
+  const cleanB = b.toLowerCase().replace(/\s+/g, " ").trim();
+  if (!cleanA || !cleanB) return 0;
+  if (cleanA === cleanB) return 1;
+  const tokensA = /* @__PURE__ */ new Set();
+  const tokensB = /* @__PURE__ */ new Set();
+  for (let i = 0; i < cleanA.length - 2; i++) tokensA.add(cleanA.slice(i, i + 3));
+  for (let i = 0; i < cleanB.length - 2; i++) tokensB.add(cleanB.slice(i, i + 3));
+  if (!tokensA.size || !tokensB.size) return 0;
+  let intersection = 0;
+  for (const t of tokensA) {
+    if (tokensB.has(t)) intersection += 1;
+  }
+  return intersection / (tokensA.size + tokensB.size - intersection);
+}
+function pruneStaleThinking(messages, protectFromIdx) {
+  let stripped = 0;
+  const out = messages.map((msg, idx) => {
+    if (idx >= protectFromIdx || msg.role !== "assistant" || !Array.isArray(msg.content)) return msg;
+    const hasToolCall = msg.content.some((b) => b.type === "toolCall");
+    if (hasToolCall) return msg;
+    const filtered = msg.content.filter((b) => b.type !== "thinking");
+    if (filtered.length === msg.content.length) return msg;
+    stripped += 1;
+    return {
+      ...msg,
+      content: filtered.length ? filtered : [{ type: "text", text: "" }]
+    };
+  });
+  return { messages: out, stripped };
+}
+function progressiveShrinkHistory(messages, protectFromIdx, targetSaveTokens) {
+  if (targetSaveTokens <= 0) return { messages, shrunkCount: 0 };
+  const out = [...messages];
+  let savedSoFar = 0;
+  let shrunkCount = 0;
+  for (let i = 0; i < protectFromIdx && savedSoFar < targetSaveTokens; i++) {
+    const msg = out[i];
+    if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
+    let changed = false;
+    const nextBlocks = msg.content.map((b) => {
+      if (b.type !== "toolCall" || !b.arguments || typeof b.arguments !== "object") return b;
+      const args = { ...b.arguments };
+      let argChanged = false;
+      for (const key of ["content", "newText", "oldText"]) {
+        const val = args[key];
+        if (typeof val === "string" && val.length > 260) {
+          args[key] = `${val.slice(0, 100)}\u2026[Reasonix\u5DF2\u6298\u53E0 ${val.length - 100} \u5B57\u7B26\u5386\u53F2\u53C2\u6570]`;
+          argChanged = true;
+        }
+      }
+      if (!argChanged) return b;
+      changed = true;
+      return { ...b, arguments: args };
+    });
+    if (changed) {
+      const before = estimateMessageTokens2(msg);
+      const candidate = { ...msg, content: nextBlocks };
+      const after = estimateMessageTokens2(candidate);
+      if (after < before) {
+        out[i] = candidate;
+        savedSoFar += before - after;
+        shrunkCount += 1;
+      }
+    }
+  }
+  for (let i = 0; i < protectFromIdx && savedSoFar < targetSaveTokens; i++) {
+    const msg = out[i];
+    if (msg.role !== "toolResult") continue;
+    const isError = Boolean(msg.isError);
+    const keepChars = isError ? 520 : 280;
+    const blocks = Array.isArray(msg.content) ? msg.content : [];
+    let changed = false;
+    const nextBlocks = blocks.map((b) => {
+      if (b.type !== "text" || typeof b.text !== "string" || b.text.length <= keepChars) return b;
+      changed = true;
+      const headLen = Math.floor(keepChars * 0.65);
+      const tailLen = Math.floor(keepChars * 0.28);
+      return {
+        ...b,
+        text: `${b.text.slice(0, headLen)}
+\u2026[Reasonix \u538B\u7F29\u5197\u4F59\u8F93\u51FA ${b.text.length - headLen - tailLen} \u5B57]\u2026
+${b.text.slice(-tailLen)}`
+      };
+    });
+    if (changed) {
+      const before = estimateMessageTokens2(msg);
+      const candidate = { ...msg, content: nextBlocks };
+      const after = estimateMessageTokens2(candidate);
+      if (after < before) {
+        out[i] = candidate;
+        savedSoFar += before - after;
+        shrunkCount += 1;
+      }
+    }
+  }
+  return { messages: out, shrunkCount };
+}
+var ReasonixEngine = class {
+  ledger;
+  tracker;
+  scratch;
+  turnCount = 0;
+  cumulativeBaselineTokens = 0;
+  cumulativeOptimizedTokens = 0;
+  lastMetrics = null;
+  // 当前单次运行内的循环监控状态
+  steps = [];
+  mode = "normal";
+  suspicionScore = 0;
+  idleObservations = 0;
+  idleMaxObservations = 1;
+  bannedSignatures = /* @__PURE__ */ new Set();
+  constructor(ledger, tracker, scratch) {
+    this.ledger = ledger;
+    this.tracker = tracker;
+    this.scratch = scratch;
+  }
+  resetSession() {
+    this.turnCount = 0;
+    this.cumulativeBaselineTokens = 0;
+    this.cumulativeOptimizedTokens = 0;
+    this.lastMetrics = null;
+    this.tracker.reset();
+    this.resetRunMonitor();
+  }
+  resetRunMonitor() {
+    this.steps = [];
+    this.mode = "normal";
+    this.suspicionScore = 0;
+    this.idleObservations = 0;
+    this.bannedSignatures.clear();
+    this.scratch.reset();
+  }
+  getMode() {
+    return this.mode;
+  }
+  setMode(mode) {
+    this.mode = mode;
+  }
+  getLastMetrics() {
+    return this.lastMetrics;
+  }
+  getOptimizationSummary() {
+    const ratio = this.cumulativeBaselineTokens > 0 ? Number(((this.cumulativeBaselineTokens - this.cumulativeOptimizedTokens) / this.cumulativeBaselineTokens).toFixed(4)) : 0;
+    return {
+      turns: this.turnCount,
+      cumulativeBaselineTokens: this.cumulativeBaselineTokens,
+      cumulativeOptimizedTokens: this.cumulativeOptimizedTokens,
+      cumulativeSavedTokens: Math.max(0, this.cumulativeBaselineTokens - this.cumulativeOptimizedTokens),
+      actualOptimizationRatio: ratio,
+      targetSavingsRatio: targetLogarithmicSavingsRatio(Math.max(1, this.turnCount)),
+      mode: this.mode,
+      ledger: this.ledger.summary()
+    };
+  }
+  /**
+   * 对即将发往模型的视图做真实渐进 Token 优化（不改写持久会话历史）：
+   * 仅压缩早于最后一轮活跃 user 消息的历史轮次，当前任务与活跃工具结果完整保留。
+   */
+  optimizeOutboundContext(messages, systemToolsCount) {
+    const { system, log } = splitSystem(messages);
+    let lastUserIdx = -1;
+    for (let i = log.length - 1; i >= 0; i--) {
+      if (log[i].role === "user") {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    const protectFrom = lastUserIdx > 0 ? lastUserIdx : Math.max(0, log.length - 2);
+    const baselineMsgTokens = estimateTokens2(log);
+    const prefixEstimate = system.reduce((sum, s) => sum + estimateMessageTokens2(s), 0) + systemToolsCount * 60;
+    const baselineTokens = baselineMsgTokens + prefixEstimate;
+    this.turnCount += 1;
+    const targetCumRatio = targetLogarithmicSavingsRatio(this.turnCount);
+    const projectedTotalBaseline = this.cumulativeBaselineTokens + baselineTokens;
+    const desiredCumSaved = Math.floor(projectedTotalBaseline * targetCumRatio);
+    const alreadySaved = Math.max(0, this.cumulativeBaselineTokens - this.cumulativeOptimizedTokens);
+    const turnTargetSave = Math.max(0, desiredCumSaved - alreadySaved);
+    const thinkingRes = pruneStaleThinking(log, protectFrom);
+    let working = thinkingRes.messages;
+    const afterThinkingTokens = estimateTokens2(working) + prefixEstimate;
+    const savedByThinking = Math.max(0, baselineTokens - afterThinkingTokens);
+    const remainingSaveBudget = Math.max(0, turnTargetSave - savedByThinking);
+    const cappedBudget = Math.min(remainingSaveBudget, Math.floor(baselineMsgTokens * 0.22));
+    const shrinkRes = progressiveShrinkHistory(working, protectFrom, cappedBudget);
+    working = shrinkRes.messages;
+    const optimizedTokens = estimateTokens2(working) + prefixEstimate;
+    const savedTokens = Math.max(0, baselineTokens - optimizedTokens);
+    this.cumulativeBaselineTokens += baselineTokens;
+    this.cumulativeOptimizedTokens += optimizedTokens;
+    const metrics = {
+      turnIndex: this.turnCount,
+      baselineTokens,
+      optimizedTokens,
+      savedTokens,
+      turnSavingsRatio: baselineTokens > 0 ? Number((savedTokens / baselineTokens).toFixed(4)) : 0,
+      cumulativeBaselineTokens: this.cumulativeBaselineTokens,
+      cumulativeOptimizedTokens: this.cumulativeOptimizedTokens,
+      cumulativeSavedTokens: Math.max(0, this.cumulativeBaselineTokens - this.cumulativeOptimizedTokens),
+      targetSavingsRatio: targetCumRatio,
+      cumulativeSavingsRatio: this.cumulativeBaselineTokens > 0 ? Number(((this.cumulativeBaselineTokens - this.cumulativeOptimizedTokens) / this.cumulativeBaselineTokens).toFixed(4)) : 0,
+      strippedThinkingTurns: thinkingRes.stripped,
+      shrunkToolMessages: shrinkRes.shrunkCount
+    };
+    this.lastMetrics = metrics;
+    return { messages: [...system, ...working], metrics };
+  }
+  /**
+   * 多维度评估每轮执行：判断正常推进、进入 0-Token Idle Mode 观察、退出观察或确认死循环。
+   */
+  evaluateTurn(assistantMsg, toolResults) {
+    const assistantText = contentText(assistantMsg?.content ?? []).trim();
+    const textHash = shaShort(assistantText);
+    const toolCalls = Array.isArray(assistantMsg?.content) ? assistantMsg.content.filter((b) => b.type === "toolCall") : [];
+    const toolSignatures = toolCalls.map((tc) => `${tc.name}:${shaShort(stableStringify(tc.arguments ?? {}))}`);
+    const resultSignatures = toolResults.map((tr) => {
+      const txt = contentText(tr?.content ?? []);
+      return `${tr?.toolName ?? "tool"}:${tr?.isError ? "err" : "ok"}:${shaShort(txt.slice(0, 1200))}`;
+    });
+    let progressSignals = 0;
+    const prevSignatures = new Set(this.steps.flatMap((s) => s.toolSignatures));
+    const prevResultSigs = new Set(this.steps.flatMap((s) => s.resultSignatures));
+    for (let i = 0; i < toolCalls.length; i++) {
+      const tc = toolCalls[i];
+      const sig = toolSignatures[i];
+      const rSig = resultSignatures[i] ?? "";
+      const tr = toolResults[i];
+      const isDedupRead = Boolean(tr?.details?.deduplicated);
+      if (!isDedupRead && !prevSignatures.has(sig)) {
+        progressSignals += 1;
+      }
+      if (!isDedupRead && rSig && !prevResultSigs.has(rSig) && !tr?.isError) {
+        progressSignals += 1;
+      }
+      if ((tc.name === "write" || tc.name === "edit") && tr && !tr.isError) {
+        progressSignals += 2;
+      }
+    }
+    const prevStep = this.steps[this.steps.length - 1];
+    const textSim = prevStep ? jaccardSimilarity(assistantText, prevStep.textSample) : 0;
+    if (toolCalls.length === 0 && assistantText.length > 20 && textSim < 0.78) {
+      progressSignals += 1;
+    }
+    const step = {
+      turn: this.steps.length + 1,
+      textHash,
+      textSample: assistantText.slice(0, 600),
+      toolSignatures,
+      resultSignatures,
+      progressSignals,
+      ts: Date.now()
+    };
+    this.steps.push(step);
+    let repeatedReason = "";
+    let repeatedPattern = "";
+    let loopDelta = 0;
+    if (prevStep && toolSignatures.length > 0) {
+      const sameTools = toolSignatures.length === prevStep.toolSignatures.length && toolSignatures.every((sig, idx) => sig === prevStep.toolSignatures[idx]);
+      const sameResults = resultSignatures.length === prevStep.resultSignatures.length && resultSignatures.every((sig, idx) => sig === prevStep.resultSignatures[idx]);
+      if (sameTools && (sameResults || progressSignals === 0)) {
+        loopDelta += 2;
+        repeatedReason = `\u8FDE\u7EED\u91CD\u590D\u8C03\u7528\u76F8\u540C\u5DE5\u5177\u4E0E\u53C2\u6570\uFF08${toolCalls.map((t) => t.name).join(", ")}\uFF09\u4E14\u672A\u4EA7\u751F\u65B0\u7ED3\u679C`;
+        repeatedPattern = toolCalls.map((t) => `${t.name}(${JSON.stringify(t.arguments).slice(0, 80)})`).join("; ");
+        toolSignatures.forEach((s) => this.bannedSignatures.add(s));
+      }
+    }
+    if (this.steps.length >= 4 && progressSignals === 0) {
+      const a = this.steps[this.steps.length - 4];
+      const b = this.steps[this.steps.length - 3];
+      const c = this.steps[this.steps.length - 2];
+      const d = step;
+      const sameAC = a.toolSignatures.join("|") === c.toolSignatures.join("|") && a.toolSignatures.length > 0;
+      const sameBD = b.toolSignatures.join("|") === d.toolSignatures.join("|") && b.toolSignatures.length > 0;
+      if (sameAC && sameBD) {
+        loopDelta += 2;
+        repeatedReason = "\u68C0\u6D4B\u5230\u591A\u6B65\u9AA4\u5F80\u8FD4\u9707\u8361\u5FAA\u73AF\uFF08A\u2192B\u2192A\u2192B \u65E0\u63A8\u8FDB\uFF09";
+        repeatedPattern = `${b.toolSignatures.join(",")} <-> ${d.toolSignatures.join(",")}`;
+        b.toolSignatures.forEach((s) => this.bannedSignatures.add(s));
+        d.toolSignatures.forEach((s) => this.bannedSignatures.add(s));
+      }
+    }
+    if (progressSignals === 0 && textSim >= 0.82 && assistantText.length > 15) {
+      loopDelta += 1;
+      if (!repeatedReason) {
+        repeatedReason = `\u8FDE\u7EED\u8F93\u51FA\u9AD8\u5EA6\u96F7\u540C\u6587\u672C\uFF08\u76F8\u4F3C\u5EA6 ${(textSim * 100).toFixed(0)}%\uFF09\u4E14\u4EFB\u52A1\u72B6\u6001\u65E0\u5B9E\u8D28\u8FDB\u5C55`;
+        repeatedPattern = assistantText.slice(0, 100);
+      }
+    }
+    const recentZeroTurns = [...this.steps].reverse().findIndex((s) => s.progressSignals > 0);
+    const zeroStreak = recentZeroTurns === -1 ? this.steps.length : recentZeroTurns;
+    if (zeroStreak >= 3) {
+      loopDelta += 1;
+      if (!repeatedReason) repeatedReason = `\u8FDE\u7EED ${zeroStreak} \u4E2A\u8F6E\u6B21\u672A\u53D6\u5F97\u6709\u6548\u8FDB\u5C55`;
+    }
+    if (progressSignals > 0 && loopDelta === 0) {
+      this.suspicionScore = Math.max(0, this.suspicionScore - 1);
+      if (this.mode === "idle_observation") {
+        this.mode = "normal";
+        this.idleObservations = 0;
+        return {
+          mode: "normal",
+          suspicionScore: this.suspicionScore,
+          confirmedLoop: false,
+          reason: "\u89C2\u5BDF\u671F\u5185\u68C0\u6D4B\u5230\u5B9E\u8D28\u63A8\u8FDB\uFF0C\u5DF2\u9000\u51FA Idle Mode \u6062\u590D\u6B63\u5E38\u6267\u884C",
+          bannedSignatures: [...this.bannedSignatures],
+          tokensSpentDuringIdle: 0
+        };
+      }
+    } else {
+      this.suspicionScore += loopDelta;
+    }
+    if (this.mode === "idle_observation") {
+      this.idleObservations += 1;
+      if (progressSignals === 0 && (this.suspicionScore >= 3 || this.idleObservations >= this.idleMaxObservations)) {
+        this.mode = "loop_halted";
+        this.scratch.notes.push(`\u786E\u8BA4\u6B7B\u5FAA\u73AF\uFF1A${repeatedReason}`);
+        return {
+          mode: "loop_halted",
+          suspicionScore: this.suspicionScore,
+          confirmedLoop: true,
+          reason: repeatedReason || "\u5728\u4F4E\u6210\u672C\u89C2\u5BDF\u6001\u671F\u95F4\u4ECD\u6301\u7EED\u91CD\u590D\u4E14\u65E0\u8FDB\u5C55\uFF0C\u786E\u8BA4\u4E3A\u6B7B\u5FAA\u73AF",
+          repeatedPattern,
+          bannedSignatures: [...this.bannedSignatures],
+          tokensSpentDuringIdle: 0
+        };
+      }
+    }
+    if (this.suspicionScore >= 2 && this.mode === "normal") {
+      this.mode = "idle_observation";
+      this.idleObservations = 0;
+      this.scratch.planState = {
+        suspectedAtTurn: step.turn,
+        reason: repeatedReason,
+        pattern: repeatedPattern
+      };
+      if (this.suspicionScore >= 4) {
+        this.mode = "loop_halted";
+        return {
+          mode: "loop_halted",
+          suspicionScore: this.suspicionScore,
+          confirmedLoop: true,
+          reason: repeatedReason || "\u68C0\u6D4B\u5230\u5F3A\u70C8\u65E0\u8FDB\u5C55\u6B7B\u5FAA\u73AF\u6A21\u5F0F",
+          repeatedPattern,
+          bannedSignatures: [...this.bannedSignatures],
+          tokensSpentDuringIdle: 0
+        };
+      }
+      return {
+        mode: "idle_observation",
+        suspicionScore: this.suspicionScore,
+        confirmedLoop: false,
+        reason: repeatedReason || "\u68C0\u6D4B\u5230\u7591\u4F3C\u91CD\u590D\u6A21\u5F0F\uFF0C\u5DF2\u5207\u6362\u81F3\u4F4E\u6210\u672C\u89C2\u5BDF\u6001\uFF08Idle Mode\uFF09",
+        repeatedPattern,
+        bannedSignatures: [...this.bannedSignatures],
+        tokensSpentDuringIdle: 0
+      };
+    }
+    return {
+      mode: this.mode,
+      suspicionScore: this.suspicionScore,
+      confirmedLoop: false,
+      reason: progressSignals > 0 ? "\u4EFB\u52A1\u6B63\u5E38\u63A8\u8FDB\u4E2D" : "\u7EE7\u7EED\u6267\u884C",
+      bannedSignatures: [...this.bannedSignatures],
+      tokensSpentDuringIdle: 0
+    };
+  }
+  /** 构建绝不重蹈覆辙的自动纠偏提示：总结已成果、明确禁止重复模式并强制切换执行策略 */
+  buildAutoCorrectionInstruction(goal, decision, completedSummaries) {
+    this.mode = "correcting";
+    const lines = [
+      "\u3010Reasonix \u81EA\u52A8\u6B7B\u5FAA\u73AF\u7EA0\u504F\u6307\u4EE4\u3011",
+      `\u539F\u4EFB\u52A1\u76EE\u6807\uFF1A${goal}`,
+      `\u5DF2\u62E6\u622A\u6B7B\u5FAA\u73AF\u539F\u56E0\uFF1A${decision.reason}`
+    ];
+    if (decision.repeatedPattern) {
+      lines.push(`\u7981\u6B62\u518D\u6B21\u91CD\u590D\u7684\u5931\u8D25/\u7A7A\u8F6C\u884C\u4E3A\uFF1A${decision.repeatedPattern}`);
+    }
+    if (completedSummaries.length) {
+      lines.push("\u5DF2\u5B8C\u6210\u4E14\u6709\u6548\u7684\u8FDB\u5C55\uFF08\u4E0D\u8981\u63A8\u7FFB\u91CD\u6765\uFF09\uFF1A\n" + completedSummaries.slice(-8).map((s) => `- ${s}`).join("\n"));
+    }
+    lines.push(
+      "\u7EA0\u504F\u8981\u6C42\uFF1A",
+      "1. \u4E25\u7981\u7EE7\u7EED\u4EE5\u76F8\u540C\u53C2\u6570\u91CD\u590D\u8C03\u7528\u4E0A\u8FF0\u5DF2\u5931\u8D25\u6216\u5DF2\u88AB\u53BB\u91CD\u7684\u5DE5\u5177\uFF1B",
+      "2. \u8BF7\u91CD\u65B0\u5BA1\u89C6\u5F53\u524D\u6587\u4EF6\u72B6\u6001\u6216\u9519\u8BEF\u539F\u56E0\uFF0C\u6539\u7528\u4E0D\u540C\u7684\u5DE5\u5177\uFF08\u4F8B\u5982\u5148 grep / ls \u6216\u6362\u7528 write / bash \u9A8C\u8BC1\uFF09\u76F4\u63A5\u63A8\u8FDB\u672A\u5B8C\u6210\u90E8\u5206\uFF1B",
+      "3. \u82E5\u53D1\u73B0\u5BA2\u89C2\u6761\u4EF6\u65E0\u6CD5\u6EE1\u8DB3\u4EFB\u52A1\uFF0C\u8BF7\u76F4\u63A5\u5411\u7528\u6237\u8BF4\u660E\u771F\u5B9E\u963B\u585E\u70B9\u4E0E\u5DF2\u5B8C\u6210\u7ED3\u679C\uFF0C\u4E0D\u8981\u7A7A\u8F6C\u91CD\u8BD5\u3002"
+    );
+    return lines.join("\n");
+  }
+};
+
 // ../agent/src/agent-factory.ts
 function deepseekModel(id, name, maxTokens = 8192) {
   return {
@@ -10425,6 +11956,24 @@ function deepseekModel(id, name, maxTokens = 8192) {
     maxTokens
   };
 }
+function replaceLastUserMessageText(messages, newText) {
+  const out = [...messages];
+  for (let i = out.length - 1; i >= 0; i--) {
+    const m = out[i];
+    if (m.role !== "user") continue;
+    if (typeof m.content === "string") {
+      out[i] = { ...m, content: newText };
+    } else if (Array.isArray(m.content)) {
+      const images = m.content.filter((b) => b?.type === "image");
+      out[i] = {
+        ...m,
+        content: [{ type: "text", text: newText }, ...images]
+      };
+    }
+    break;
+  }
+  return out;
+}
 async function buildAgent(opts) {
   const mode = opts.mode ?? "default";
   const confirm = opts.confirm ?? (async () => true);
@@ -10435,7 +11984,14 @@ async function buildAgent(opts) {
   const ledger = new CacheLedger();
   const tracker = new PrefixTracker();
   const scratch = new VolatileScratch();
+  const aiLogger = new AiExecutionLogger(opts.dataDir);
+  const checkpointStore = new TaskCheckpointStore(opts.dataDir);
+  const promptTemplates = new PromptTemplateManager(opts.dataDir);
+  const reasonix = new ReasonixEngine(ledger, tracker, scratch);
   let pendingBreak = { reason: "fresh", pruned: 0 };
+  let activePromptCtx = null;
+  let lastLoopDecision = null;
+  let lastOptimizationMetrics = null;
   let model2;
   let rawStreamFn;
   let modelsRegistry;
@@ -10486,9 +12042,23 @@ async function buildAgent(opts) {
   );
   const { tools: mcpTools, errors: mcpErrors } = await connectMcpServers(opts.mcpServers ?? []);
   const allTools = filterToolsByMode([...baseTools, ...mcpTools], mode).map(
-    (tool) => wrapTool(tool, { cwd: opts.cwd, trust, confirm, defaultTimeoutMs: 6e4 })
+    (tool) => wrapTool(tool, {
+      cwd: opts.cwd,
+      trust,
+      confirm,
+      defaultTimeoutMs: 6e4,
+      onToolDone: (toolName, params, ok, errorText) => {
+        checkpointStore.recordToolStep(toolName, params, ok, errorText);
+        aiLogger.log(ok ? "INFO" : "WARN", "tool_done", {
+          toolName,
+          ok,
+          target: typeof params.path === "string" ? params.path : void 0,
+          error: errorText?.slice(0, 200)
+        });
+      }
+    })
   );
-  const sandboxedTools = opts.sandboxRoot ? guardToolsSandbox(allTools, opts.sandboxRoot) : allTools;
+  const sandboxedTools = sortAgentTools(opts.sandboxRoot ? guardToolsSandbox(allTools, opts.sandboxRoot) : allTools);
   const compactionTransform = createCompactionTransform({
     getModel: () => agent.state.model,
     streamFn,
@@ -10504,7 +12074,46 @@ async function buildAgent(opts) {
       };
     }
   });
+  const transformContext = async (messages, signal) => {
+    let view = await compactionTransform(messages, signal);
+    if (activePromptCtx) {
+      if (!activePromptCtx.cachedAssembled) {
+        const { log } = splitSystem(messages);
+        let lastUserIdx = -1;
+        for (let i = log.length - 1; i >= 0; i--) {
+          if (log[i].role === "user") {
+            lastUserIdx = i;
+            break;
+          }
+        }
+        const priorHistory = lastUserIdx > 0 ? log.slice(0, lastUserIdx) : [];
+        const { assembledPrompt } = promptTemplates.assembleRequestPrompt({
+          rawUserInput: activePromptCtx.rawUserInput,
+          historyMessages: priorHistory,
+          deps: activePromptCtx.deps,
+          checkpointStore,
+          forceContinue: activePromptCtx.forceContinue,
+          extraRecoveryNote: activePromptCtx.extraRecoveryNote
+        });
+        activePromptCtx.cachedAssembled = assembledPrompt;
+      }
+      view = replaceLastUserMessageText(view, activePromptCtx.cachedAssembled);
+    }
+    const { messages: optimized, metrics } = reasonix.optimizeOutboundContext(view, agent?.state.tools?.length ?? 0);
+    lastOptimizationMetrics = metrics;
+    aiLogger.log("INFO", "context_prepared", {
+      turnIndex: metrics.turnIndex,
+      baselineTokens: metrics.baselineTokens,
+      optimizedTokens: metrics.optimizedTokens,
+      savedTokens: metrics.savedTokens,
+      cumulativeSavingsRatio: metrics.cumulativeSavingsRatio,
+      targetSavingsRatio: metrics.targetSavingsRatio,
+      breakReason: pendingBreak.reason
+    });
+    return optimized;
+  };
   const restored = store.load();
+  const stableSessionId = createHash4("sha256").update(pathOrString(opts.cwd, opts.dataDir)).digest("hex").slice(0, 16);
   const agent = new Agent({
     initialState: {
       systemPrompt: MODES[mode].systemPrompt,
@@ -10512,13 +12121,56 @@ async function buildAgent(opts) {
       tools: sandboxedTools,
       messages: restored
     },
+    sessionId: stableSessionId,
     streamFn,
-    transformContext: compactionTransform
+    transformContext,
+    retryPolicy: {
+      enabled: true,
+      maxRetries: 3,
+      baseDelayMs: 650,
+      maxAgentDelayMs: 8e3
+    },
+    finishTurn: async (ctx) => {
+      if (ctx.message.role === "assistant" && (ctx.message.stopReason === "error" || ctx.message.stopReason === "aborted")) {
+        return void 0;
+      }
+      const decision = reasonix.evaluateTurn(ctx.message, ctx.toolResults);
+      lastLoopDecision = decision;
+      if (decision.mode === "idle_observation") {
+        aiLogger.log("WARN", "reasonix_idle_mode", {
+          reason: decision.reason,
+          suspicionScore: decision.suspicionScore,
+          tokensSpentDuringIdle: decision.tokensSpentDuringIdle
+        });
+      }
+      if (decision.confirmedLoop) {
+        aiLogger.log("ERROR", "reasonix_loop_confirmed", {
+          reason: decision.reason,
+          pattern: decision.repeatedPattern,
+          suspicionScore: decision.suspicionScore
+        });
+        checkpointStore.markInterrupted(`Reasonix \u68C0\u6D4B\u5230\u6B7B\u5FAA\u73AF\uFF1A${decision.reason}`, "reasonix_loop_guard", "loop_aborted");
+        return { action: "end" };
+      }
+      return void 0;
+    }
   });
-  const startedAt = Date.now();
+  let runStartMs = Date.now();
   let toolNames = [];
   agent.subscribe((event) => {
-    if (event.type === "tool_execution_start") {
+    if (event.type === "agent_start") {
+      runStartMs = Date.now();
+      toolNames = [];
+      lastLoopDecision = null;
+      reasonix.resetRunMonitor();
+    } else if (event.type === "message_retry") {
+      aiLogger.log("WARN", "stream_retry", {
+        attempt: event.attempt,
+        maxAttempts: event.maxAttempts,
+        delayMs: event.delayMs,
+        errorMessage: event.errorMessage
+      });
+    } else if (event.type === "tool_execution_start") {
       toolNames.push(event.toolName);
     } else if (event.type === "agent_end") {
       store.save(agent.state.messages);
@@ -10526,6 +12178,17 @@ async function buildAgent(opts) {
       const usage = last?.usage ?? {};
       const cacheRead = usage.cacheRead ?? 0;
       const cacheWrite = usage.cacheWrite ?? 0;
+      if (lastLoopDecision?.confirmedLoop) {
+        checkpointStore.markInterrupted(`Reasonix \u62E6\u622A\u6B7B\u5FAA\u73AF\uFF1A${lastLoopDecision.reason}`, "reasonix_loop_guard", "loop_aborted");
+      } else if (last?.stopReason === "error" || last?.stopReason === "aborted") {
+        checkpointStore.markInterrupted(
+          last.errorMessage || (last.stopReason === "aborted" ? "\u7528\u6237\u6216\u7CFB\u7EDF\u4E2D\u65AD\u6267\u884C" : "\u6A21\u578B\u54CD\u5E94\u5F02\u5E38\u7EC8\u6B62"),
+          last.stopReason === "aborted" ? "user_aborted" : "assistant_error",
+          "interrupted"
+        );
+      } else if (last?.stopReason === "stop") {
+        checkpointStore.markCompleted();
+      }
       const record = {
         ts: (/* @__PURE__ */ new Date()).toISOString(),
         model: agent.state.model.id,
@@ -10534,7 +12197,7 @@ async function buildAgent(opts) {
         inputTokens: usage.input ?? 0,
         outputTokens: usage.output ?? 0,
         totalTokens: usage.totalTokens ?? 0,
-        durationMs: Date.now() - startedAt,
+        durationMs: Date.now() - runStartMs,
         tools: toolNames,
         error: last?.errorMessage,
         cacheRead,
@@ -10549,6 +12212,18 @@ async function buildAgent(opts) {
         cacheWrite,
         breakReason: pendingBreak.reason,
         prunedMessages: pendingBreak.pruned
+      });
+      aiLogger.log(last?.errorMessage ? "ERROR" : "INFO", "run_end", {
+        model: agent.state.model.id,
+        provider: agent.state.model.provider,
+        stopReason: last?.stopReason,
+        inputTokens: record.inputTokens,
+        outputTokens: record.outputTokens,
+        cacheRead,
+        cacheWrite,
+        durationMs: record.durationMs,
+        error: last?.errorMessage,
+        reasonixMode: reasonix.getMode()
       });
       pendingBreak = { reason: "fresh", pruned: 0 };
       toolNames = [];
@@ -10567,14 +12242,28 @@ async function buildAgent(opts) {
     ledger,
     tracker,
     scratch,
+    aiLogger,
+    checkpointStore,
+    promptTemplates,
+    reasonix,
+    setActivePromptContext: (ctx) => {
+      activePromptCtx = ctx;
+    },
+    getLastLoopDecision: () => lastLoopDecision,
+    getLastOptimizationMetrics: () => lastOptimizationMetrics,
     resetCompaction: () => {
       compactionTransform.reset?.();
       cache.clearSlices();
+      reasonix.resetSession();
     }
   };
 }
+function pathOrString(cwd, dataDir) {
+  return `${cwd}::${dataDir}`;
+}
 
 // ../agent/src/api-server.ts
+var MAX_AUTO_CORRECTIONS = 2;
 function serializeMessages(messages) {
   let userSeq = -1;
   return messages.filter((m) => m.role !== "system").map((m) => {
@@ -10591,11 +12280,23 @@ function serializeMessages(messages) {
         if (c.type === "toolCall") return { type: "toolCall", name: c.name, arguments: c.arguments };
         return null;
       }).filter(Boolean);
-      return { role: "assistant", parts, errorMessage: m.errorMessage ?? null, timestamp };
+      return {
+        role: "assistant",
+        parts,
+        stopReason: m.stopReason ?? null,
+        errorMessage: m.errorMessage ?? null,
+        timestamp
+      };
     }
     if (m.role === "toolResult") {
       const text = (m.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
-      return { role: "toolResult", toolName: m.toolName ?? m.toolCallId ?? "tool", text, isError: !!m.isError, timestamp };
+      return {
+        role: "toolResult",
+        toolName: m.toolName ?? m.toolCallId ?? "tool",
+        text,
+        isError: !!m.isError,
+        timestamp
+      };
     }
     return null;
   }).filter(Boolean);
@@ -10632,12 +12333,13 @@ async function readJson(req) {
 }
 function invalidEntry(e) {
   if (!e || typeof e.id !== "string" || !String(e.id).trim()) return "\u6A21\u578B ID \u4E0D\u80FD\u4E3A\u7A7A";
-  if (!/^[A-Za-z0-9._:-]+$/.test(String(e.id).trim())) return "\u6A21\u578B ID \u53EA\u80FD\u5305\u542B\u5B57\u6BCD\u3001\u6570\u5B57\u548C . _ : -";
+  if (!/^[A-Za-z0-9._:/-]+$/.test(String(e.id).trim())) return "\u6A21\u578B ID \u53EA\u80FD\u5305\u542B\u5B57\u6BCD\u3001\u6570\u5B57\u548C . _ : / -";
   if (typeof e.baseUrl !== "string" || !String(e.baseUrl).trim()) return "Base URL \u4E0D\u80FD\u4E3A\u7A7A";
   return null;
 }
-function normalizeEntry(e) {
+function normalizeEntry(e, existingConfigId) {
   return {
+    configId: existingConfigId || (typeof e.configId === "string" && e.configId.trim() ? e.configId.trim() : void 0),
     id: String(e.id).trim(),
     name: e.name ? String(e.name).trim() : void 0,
     baseUrl: String(e.baseUrl).trim(),
@@ -10648,8 +12350,31 @@ function normalizeEntry(e) {
     vision: !!e.vision
   };
 }
+function countUserMessages(messages) {
+  return messages.filter((m) => m?.role === "user").length;
+}
+function repairTailForContinuation(messages) {
+  if (!messages.length) return "needs_prompt";
+  const last = messages[messages.length - 1];
+  if (last?.role === "user" || last?.role === "toolResult") {
+    return "can_continue";
+  }
+  if (last?.role === "assistant") {
+    if (last.stopReason === "error" || last.stopReason === "aborted" || !last.stopReason) {
+      messages.pop();
+      if (messages.length > 0) {
+        const tail = messages[messages.length - 1];
+        if (tail?.role === "user" || tail?.role === "toolResult") {
+          return "can_continue";
+        }
+      }
+    }
+    return "needs_prompt";
+  }
+  return "needs_prompt";
+}
 async function createAgentApiServer(options) {
-  const cwd = path11.resolve(options.cwd);
+  const cwd = path14.resolve(options.cwd);
   const host = options.host ?? "127.0.0.1";
   let pendingConfirm = null;
   const confirmCb = (msg) => new Promise((resolve8) => {
@@ -10665,11 +12390,12 @@ async function createAgentApiServer(options) {
     sandboxRoot: options.sandboxRoot,
     confirm: confirmCb
   });
-  const { agent, stats, store } = runtime;
+  const { agent, stats, store, aiLogger, checkpointStore, promptTemplates, reasonix } = runtime;
   let busy = false;
-  const fullTools = agent.state.tools.slice();
+  let userAbortedCurrentRun = false;
+  const fullTools = sortAgentTools(agent.state.tools.slice());
   const READ_ONLY_NAMES = /* @__PURE__ */ new Set(["read", "ls", "grep"]);
-  const chatTools = fullTools.filter((tool) => READ_ONLY_NAMES.has(tool.name));
+  const chatTools = sortAgentTools(fullTools.filter((tool) => READ_ONLY_NAMES.has(tool.name)));
   const fullSystemPrompt = agent.state.systemPrompt;
   const chatSystemPrompt = `${fullSystemPrompt}
 
@@ -10699,24 +12425,64 @@ async function createAgentApiServer(options) {
 data: ${JSON.stringify(data)}
 
 `;
-    for (const res of clients) res.write(payload);
+    for (const res of clients) {
+      try {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write(payload);
+        } else {
+          clients.delete(res);
+        }
+      } catch {
+        clients.delete(res);
+      }
+    }
+  }
+  const heartbeatTimer = setInterval(() => {
+    for (const res of clients) {
+      try {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write(": ping\n\n");
+        } else {
+          clients.delete(res);
+        }
+      } catch {
+        clients.delete(res);
+      }
+    }
+  }, 15e3);
+  heartbeatTimer.unref?.();
+  function customConfigIdOfProvider(provider2) {
+    const s = String(provider2);
+    return s.startsWith("custom:") ? s.slice("custom:".length) : void 0;
   }
   function listAvailableModels() {
-    return runtime.models.getModels().map((m) => ({
-      id: m.id,
-      name: m.name,
-      provider: m.provider,
-      custom: String(m.provider).startsWith("custom:"),
-      vision: Array.isArray(m.input) && m.input.includes("image")
-    }));
+    return runtime.models.getModels().map((m) => {
+      const cfgId = customConfigIdOfProvider(m.provider);
+      return {
+        configId: cfgId ?? `${m.provider}/${m.id}`,
+        id: m.id,
+        name: m.name,
+        provider: m.provider,
+        baseUrl: m.baseUrl,
+        custom: Boolean(cfgId),
+        vision: Array.isArray(m.input) && m.input.includes("image")
+      };
+    });
   }
   function currentModelLabel() {
     return `${agent.state.model.provider}/${agent.state.model.id}`;
   }
+  function currentConfigId() {
+    const cfg = customConfigIdOfProvider(agent.state.model.provider);
+    return cfg ?? `${agent.state.model.provider}/${agent.state.model.id}`;
+  }
   function publishModelsChanged() {
     broadcast("models_changed", {
       availableModels: listAvailableModels(),
-      customModels: loadCustomModels(options.dataDir)
+      customModels: loadCustomModels(options.dataDir),
+      model: currentModelLabel(),
+      modelId: agent.state.model.id,
+      configId: currentConfigId()
     });
   }
   agent.subscribe((event) => {
@@ -10727,14 +12493,23 @@ data: ${JSON.stringify(data)}
         else if (ame?.type === "thinking_delta" && ame.delta) broadcast("thinking_delta", { text: ame.delta });
         break;
       }
+      case "message_retry": {
+        broadcast("stream_retry", {
+          attempt: event.attempt,
+          maxAttempts: event.maxAttempts,
+          delayMs: event.delayMs,
+          errorMessage: event.errorMessage
+        });
+        break;
+      }
       case "tool_execution_start": {
         const toolName = String(event.toolName ?? "");
         const args = event.args ?? {};
         const extra = {};
         if ((toolName === "write" || toolName === "edit") && typeof args.path === "string") {
-          const target = path11.isAbsolute(args.path) ? args.path : path11.resolve(options.cwd, args.path);
+          const target = path14.isAbsolute(args.path) ? args.path : path14.resolve(options.cwd, args.path);
           try {
-            extra.before = fs12.readFileSync(target, "utf8");
+            extra.before = fs15.readFileSync(target, "utf8");
             extra.exists = true;
           } catch {
             extra.before = "";
@@ -10750,15 +12525,140 @@ data: ${JSON.stringify(data)}
           isError: event.isError,
           durationMs: event.durationMs ?? 0
         });
+        broadcast("task_checkpoint", { checkpoint: checkpointStore.getSnapshot() });
         break;
-      case "turn_end":
-        broadcast("turn_end", { messages: serializeMessages(agent.state.messages) });
+      case "turn_end": {
+        const decision = runtime.getLastLoopDecision();
+        const optMetrics = runtime.getLastOptimizationMetrics();
+        if (decision) {
+          broadcast("reasonix_state", {
+            ...decision,
+            optimization: optMetrics,
+            summary: reasonix.getOptimizationSummary()
+          });
+        }
+        broadcast("turn_end", {
+          messages: serializeMessages(agent.state.messages),
+          checkpoint: checkpointStore.getSnapshot()
+        });
         break;
+      }
     }
   });
   function supportsVision() {
     const input = agent.state.model.input;
     return Array.isArray(input) && input.includes("image");
+  }
+  async function executeTurnLifecycle(opts) {
+    busy = true;
+    userAbortedCurrentRun = false;
+    const reqId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const isCont = opts.forceContinue || isContinuationInstruction(opts.rawUserInput);
+    const seqEstimate = Math.max(0, countUserMessages(agent.state.messages));
+    const existingCkpt = checkpointStore.getSnapshot();
+    const canReuse = isCont && Boolean(existingCkpt && (existingCkpt.status === "interrupted" || existingCkpt.status === "loop_aborted"));
+    if (opts.kind === "prompt") {
+      checkpointStore.startTask(opts.rawUserInput, seqEstimate, canReuse);
+    } else {
+      const goal = existingCkpt?.goal || opts.rawUserInput || "\u7EE7\u7EED\u6267\u884C\u4E0A\u4E00\u9879\u672A\u5B8C\u6210\u4EFB\u52A1";
+      checkpointStore.startTask(goal, Math.max(0, seqEstimate - 1), true);
+    }
+    broadcast("task_checkpoint", { checkpoint: checkpointStore.getSnapshot() });
+    aiLogger.log("INFO", opts.kind === "continue" ? "task_continue_start" : "task_prompt_start", {
+      reqId,
+      rawLength: opts.rawUserInput.length,
+      isContinuation: isCont,
+      reusedCheckpoint: canReuse,
+      model: currentModelLabel(),
+      agentMode
+    });
+    try {
+      let recoveryNote = opts.extraRecoveryNote;
+      let attemptKind = opts.kind;
+      let forceContFlag = Boolean(opts.forceContinue);
+      while (true) {
+        runtime.setActivePromptContext({
+          requestId: `${reqId}-${Math.random().toString(36).slice(2, 5)}`,
+          rawUserInput: opts.rawUserInput,
+          deps: opts.deps,
+          forceContinue: forceContFlag,
+          extraRecoveryNote: recoveryNote
+        });
+        if (attemptKind === "continue") {
+          const modeTail = repairTailForContinuation(agent.state.messages);
+          if (modeTail === "can_continue") {
+            await agent.continue();
+          } else {
+            await agent.prompt(opts.rawUserInput || "\u8BF7\u7EE7\u7EED\u5B8C\u6210\u672A\u5B8C\u6210\u7684\u90E8\u5206");
+          }
+        } else {
+          const vision = supportsVision();
+          if (opts.images?.length && vision) {
+            await agent.prompt(opts.rawUserInput, opts.images);
+          } else {
+            await agent.prompt(opts.rawUserInput);
+          }
+        }
+        const loopDecision = runtime.getLastLoopDecision();
+        if (loopDecision?.confirmedLoop && !userAbortedCurrentRun) {
+          const attempts = checkpointStore.incrementAutoCorrection();
+          if (attempts <= MAX_AUTO_CORRECTIONS) {
+            const ckpt = checkpointStore.getSnapshot();
+            const completedSummaries = (ckpt?.completedSteps ?? []).filter((s) => s.ok).map((s) => s.summary);
+            recoveryNote = reasonix.buildAutoCorrectionInstruction(
+              ckpt?.goal || opts.rawUserInput,
+              loopDecision,
+              completedSummaries
+            );
+            broadcast("reasonix_recovering", {
+              attempt: attempts,
+              maxAttempts: MAX_AUTO_CORRECTIONS,
+              reason: loopDecision.reason
+            });
+            aiLogger.log("WARN", "reasonix_auto_correction", {
+              attempt: attempts,
+              maxAttempts: MAX_AUTO_CORRECTIONS,
+              reason: loopDecision.reason
+            });
+            const msgs = agent.state.messages;
+            if (msgs.length > 0 && msgs[msgs.length - 1]?.role === "assistant") {
+              const lastAssistant = msgs[msgs.length - 1];
+              const hasToolCalls = (lastAssistant.content ?? []).some((b) => b?.type === "toolCall");
+              if (!hasToolCalls) {
+                msgs.pop();
+              }
+            }
+            attemptKind = "continue";
+            forceContFlag = true;
+            continue;
+          }
+          broadcast("reasonix_halted", {
+            reason: loopDecision.reason,
+            attempts: MAX_AUTO_CORRECTIONS,
+            checkpoint: checkpointStore.getSnapshot()
+          });
+          aiLogger.log("ERROR", "reasonix_halted_max_attempts", {
+            attempts: MAX_AUTO_CORRECTIONS,
+            reason: loopDecision.reason
+          });
+        }
+        break;
+      }
+    } catch (err) {
+      const message = err?.message ?? String(err);
+      checkpointStore.markInterrupted(message, "run_exception", "interrupted");
+      aiLogger.log("ERROR", "run_exception", { error: message });
+      broadcast("agent_error", { message, checkpoint: checkpointStore.getSnapshot() });
+    } finally {
+      runtime.setActivePromptContext(null);
+      busy = false;
+      broadcast("task_checkpoint", { checkpoint: checkpointStore.getSnapshot() });
+      broadcast("agent_end", {
+        stats: stats.summary(),
+        reasonix: reasonix.getOptimizationSummary(),
+        checkpoint: checkpointStore.getSnapshot()
+      });
+    }
   }
   async function handleApi(req, res, url) {
     if (url === "/api/state" && req.method === "GET") {
@@ -10766,6 +12666,7 @@ data: ${JSON.stringify(data)}
         demo: options.demo,
         model: currentModelLabel(),
         modelId: agent.state.model.id,
+        configId: currentConfigId(),
         availableModels: listAvailableModels(),
         customModels: loadCustomModels(options.dataDir),
         thinkingLevel: agent.state.thinkingLevel ?? "off",
@@ -10776,6 +12677,9 @@ data: ${JSON.stringify(data)}
         mcpErrors: runtime.mcpErrors,
         messages: serializeMessages(agent.state.messages),
         stats: stats.summary(),
+        reasonix: reasonix.getOptimizationSummary(),
+        taskCheckpoint: checkpointStore.getSnapshot(),
+        promptTemplate: promptTemplates.getState(),
         cwd,
         sandboxRoot: options.sandboxRoot ?? null
       });
@@ -10783,12 +12687,27 @@ data: ${JSON.stringify(data)}
     }
     if (url === "/api/model" && req.method === "POST") {
       const body = await readJson(req);
+      const configId = typeof body.configId === "string" ? body.configId : void 0;
+      const provider2 = typeof body.provider === "string" ? body.provider : void 0;
       const modelId = typeof body.modelId === "string" ? body.modelId : void 0;
       const thinkingLevel = typeof body.thinkingLevel === "string" ? body.thinkingLevel : void 0;
-      if (modelId !== void 0) {
-        const found = runtime.models.getModels().find((m) => m.id === modelId);
+      if (configId !== void 0 || modelId !== void 0) {
+        const allModels = runtime.models.getModels();
+        let found;
+        if (configId) {
+          const targetCustomProvider = customProviderId(configId);
+          found = allModels.find(
+            (m) => m.provider === targetCustomProvider || `${m.provider}/${m.id}` === configId
+          );
+        }
+        if (!found && provider2 && modelId) {
+          found = allModels.find((m) => m.provider === provider2 && m.id === modelId);
+        }
+        if (!found && modelId) {
+          found = allModels.find((m) => m.id === modelId);
+        }
         if (!found) {
-          sendJson(res, 404, { error: `\u6A21\u578B ${modelId} \u4E0D\u5B58\u5728` });
+          sendJson(res, 404, { error: `\u6A21\u578B ${configId || modelId} \u4E0D\u5B58\u5728` });
           return true;
         }
         agent.state.model = found;
@@ -10796,13 +12715,24 @@ data: ${JSON.stringify(data)}
       if (thinkingLevel !== void 0) {
         agent.state.thinkingLevel = thinkingLevel;
       }
+      aiLogger.log("INFO", "model_changed", {
+        configId: currentConfigId(),
+        modelId: agent.state.model.id,
+        thinkingLevel: agent.state.thinkingLevel ?? "off"
+      });
       broadcast("model_changed", {
         model: currentModelLabel(),
         modelId: agent.state.model.id,
+        configId: currentConfigId(),
         thinkingLevel: agent.state.thinkingLevel ?? "off",
         vision: supportsVision()
       });
-      sendJson(res, 200, { ok: true, modelId: agent.state.model.id, thinkingLevel: agent.state.thinkingLevel ?? "off" });
+      sendJson(res, 200, {
+        ok: true,
+        modelId: agent.state.model.id,
+        configId: currentConfigId(),
+        thinkingLevel: agent.state.thinkingLevel ?? "off"
+      });
       return true;
     }
     if (url === "/api/models/custom" && req.method === "GET") {
@@ -10816,88 +12746,95 @@ data: ${JSON.stringify(data)}
         sendJson(res, 400, { error: invalid });
         return true;
       }
-      const entry = normalizeEntry(body);
       const entries2 = loadCustomModels(options.dataDir);
-      if (entries2.some((e) => e.id === entry.id)) {
-        sendJson(res, 409, { error: `\u81EA\u5B9A\u4E49\u6A21\u578B ${entry.id} \u5DF2\u5B58\u5728` });
+      const entry = normalizeEntry(body);
+      if (isDuplicateCustomModelConfig(entries2, entry)) {
+        sendJson(res, 409, { error: `\u5B8C\u5168\u76F8\u540C\u7684\u6A21\u578B\u914D\u7F6E\uFF08${entry.id} @ ${entry.baseUrl} + \u5F53\u524D API Key\uFF09\u5DF2\u5B58\u5728` });
         return true;
       }
-      if (listAvailableModels().some((m) => !m.custom && m.id === entry.id)) {
-        sendJson(res, 409, { error: `ID ${entry.id} \u4E0E\u5185\u7F6E\u6A21\u578B\u51B2\u7A81` });
-        return true;
-      }
+      const existingIds = new Set(entries2.map((e) => e.configId).filter(Boolean));
+      entry.configId = generateCustomConfigId(entry.id, existingIds);
       entries2.push(entry);
-      saveCustomModels(options.dataDir, entries2);
-      syncCustomProviders(runtime.models, entries2);
+      const saved = saveCustomModels(options.dataDir, entries2);
+      syncCustomProviders(runtime.models, saved);
       publishModelsChanged();
-      sendJson(res, 200, { ok: true });
+      sendJson(res, 200, { ok: true, configId: entry.configId });
       return true;
     }
     if (url === "/api/models/custom" && req.method === "PUT") {
       const body = await readJson(req);
-      const originalId = typeof body.originalId === "string" ? body.originalId : "";
+      const targetKey = typeof body.originalConfigId === "string" && body.originalConfigId.trim() ? body.originalConfigId.trim() : typeof body.originalId === "string" ? body.originalId.trim() : "";
       const invalid = invalidEntry(body.model);
-      if (invalid || !originalId) {
-        sendJson(res, 400, { error: invalid || "\u7F3A\u5C11 originalId" });
+      if (invalid || !targetKey) {
+        sendJson(res, 400, { error: invalid || "\u7F3A\u5C11 originalConfigId" });
         return true;
       }
       const entries2 = loadCustomModels(options.dataDir);
-      const idx = entries2.findIndex((e) => e.id === originalId);
+      let idx = entries2.findIndex((e) => e.configId === targetKey);
+      if (idx < 0) idx = entries2.findIndex((e) => e.id === targetKey);
       if (idx < 0) {
-        sendJson(res, 404, { error: `\u6A21\u578B ${originalId} \u4E0D\u5B58\u5728` });
+        sendJson(res, 404, { error: `\u6A21\u578B\u914D\u7F6E ${targetKey} \u4E0D\u5B58\u5728` });
         return true;
       }
-      const entry = normalizeEntry(body.model);
-      if (entry.id !== originalId) {
-        if (entries2.some((e) => e.id === entry.id)) {
-          sendJson(res, 409, { error: `\u81EA\u5B9A\u4E49\u6A21\u578B ${entry.id} \u5DF2\u5B58\u5728` });
-          return true;
-        }
-        if (listAvailableModels().some((m) => !m.custom && m.id === entry.id)) {
-          sendJson(res, 409, { error: `ID ${entry.id} \u4E0E\u5185\u7F6E\u6A21\u578B\u51B2\u7A81` });
-          return true;
-        }
+      const targetConfigId = entries2[idx].configId;
+      const entry = normalizeEntry(body.model, targetConfigId);
+      if (isDuplicateCustomModelConfig(entries2, entry, targetConfigId)) {
+        sendJson(res, 409, { error: `\u5B8C\u5168\u76F8\u540C\u7684\u6A21\u578B\u914D\u7F6E\uFF08${entry.id} @ ${entry.baseUrl} + \u5F53\u524D API Key\uFF09\u5DF2\u5B58\u5728` });
+        return true;
       }
       entries2[idx] = entry;
-      saveCustomModels(options.dataDir, entries2);
-      syncCustomProviders(runtime.models, entries2);
-      if (agent.state.model.provider === customProviderId(originalId)) {
-        const updated = runtime.models.getModel(customProviderId(entry.id), entry.id);
+      const saved = saveCustomModels(options.dataDir, entries2);
+      syncCustomProviders(runtime.models, saved);
+      if (agent.state.model.provider === customProviderId(targetConfigId)) {
+        const updated = runtime.models.getModel(customProviderId(targetConfigId), entry.id);
         if (updated) {
           agent.state.model = updated;
           broadcast("model_changed", {
             model: currentModelLabel(),
             modelId: updated.id,
+            configId: currentConfigId(),
             thinkingLevel: agent.state.thinkingLevel ?? "off",
             vision: supportsVision()
           });
         }
       }
       publishModelsChanged();
-      sendJson(res, 200, { ok: true });
+      sendJson(res, 200, { ok: true, configId: targetConfigId });
       return true;
     }
     if (url === "/api/models/custom" && req.method === "DELETE") {
-      const deleteId = new URLSearchParams((req.url ?? "").split("?")[1] ?? "").get("id") ?? "";
-      if (!deleteId) {
-        sendJson(res, 400, { error: "\u7F3A\u5C11 id \u53C2\u6570" });
+      const qs = new URLSearchParams((req.url ?? "").split("?")[1] ?? "");
+      const deleteConfigId = qs.get("configId") ?? "";
+      const deleteId = qs.get("id") ?? "";
+      const target = deleteConfigId || deleteId;
+      if (!target) {
+        sendJson(res, 400, { error: "\u7F3A\u5C11 configId \u6216 id \u53C2\u6570" });
         return true;
       }
       const entries2 = loadCustomModels(options.dataDir);
-      const next = entries2.filter((e) => e.id !== deleteId);
+      let removedConfigId = "";
+      const next = entries2.filter((e) => {
+        const match = deleteConfigId ? e.configId === deleteConfigId : e.configId === deleteId || e.id === deleteId;
+        if (match && !removedConfigId) {
+          removedConfigId = e.configId || e.id;
+          return false;
+        }
+        return true;
+      });
       if (next.length === entries2.length) {
-        sendJson(res, 404, { error: `\u6A21\u578B ${deleteId} \u4E0D\u5B58\u5728` });
+        sendJson(res, 404, { error: `\u6A21\u578B\u914D\u7F6E ${target} \u4E0D\u5B58\u5728` });
         return true;
       }
-      saveCustomModels(options.dataDir, next);
-      syncCustomProviders(runtime.models, next);
-      if (agent.state.model.provider === customProviderId(deleteId)) {
+      const saved = saveCustomModels(options.dataDir, next);
+      syncCustomProviders(runtime.models, saved);
+      if (agent.state.model.provider === customProviderId(removedConfigId)) {
         const fallback = runtime.models.getModel(runtime.providerId, options.demo ? "faux-1" : "deepseek-chat");
         if (fallback) {
           agent.state.model = fallback;
           broadcast("model_changed", {
             model: currentModelLabel(),
             modelId: fallback.id,
+            configId: currentConfigId(),
             thinkingLevel: agent.state.thinkingLevel ?? "off",
             vision: supportsVision()
           });
@@ -10905,6 +12842,33 @@ data: ${JSON.stringify(data)}
       }
       publishModelsChanged();
       sendJson(res, 200, { ok: true });
+      return true;
+    }
+    if (url === "/api/prompt-template" && req.method === "GET") {
+      sendJson(res, 200, promptTemplates.getState());
+      return true;
+    }
+    if (url === "/api/prompt-template" && req.method === "PUT") {
+      const body = await readJson(req);
+      if (typeof body.template !== "string") {
+        sendJson(res, 400, { error: "template \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32" });
+        return true;
+      }
+      const nextState = promptTemplates.save(body.template);
+      aiLogger.log("INFO", "prompt_template_saved", {
+        isDefault: nextState.isDefault,
+        length: nextState.template.length,
+        warnings: nextState.warnings
+      });
+      broadcast("prompt_template_changed", nextState);
+      sendJson(res, 200, nextState);
+      return true;
+    }
+    if (url === "/api/prompt-template/reset" && req.method === "POST") {
+      const nextState = promptTemplates.reset();
+      aiLogger.log("INFO", "prompt_template_reset", {});
+      broadcast("prompt_template_changed", nextState);
+      sendJson(res, 200, nextState);
       return true;
     }
     if (url === "/api/prompt" && req.method === "POST") {
@@ -10921,30 +12885,43 @@ data: ${JSON.stringify(data)}
       if (body.mode === "chat" || body.mode === "agent") applyMode(body.mode);
       const imagePaths = Array.isArray(body.imagePaths) ? body.imagePaths.filter((item) => typeof item === "string" && item.trim()).slice(0, 6) : [];
       const images = Array.isArray(body.images) ? body.images.filter((item) => item && typeof item.data === "string" && typeof item.mimeType === "string").slice(0, 6) : [];
-      const vision = Array.isArray(agent.state.model.input) && agent.state.model.input.includes("image");
-      let text = rawText;
-      if (imagePaths.length) {
-        text += `
-
-[\u7528\u6237\u4E0A\u4F20\u7684\u56FE\u7247]
-${imagePaths.map((item) => `- ${item}`).join("\n")}`;
-      }
-      if (images.length && !vision) {
-        text += `
-\uFF08\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u56FE\u50CF\u8F93\u5165\uFF0C\u65E0\u6CD5\u76F4\u63A5\u89E3\u6790\u56FE\u7247\u5185\u5BB9\uFF1B\u5982\u9700\u67E5\u770B\u8BF7\u8BA9\u7528\u6237\u63CF\u8FF0\u6216\u5207\u6362\u652F\u6301\u89C6\u89C9\u7684\u6A21\u578B\uFF09`;
-      }
-      busy = true;
-      broadcast("turn_start", { text });
+      const deps = {
+        refs: Array.isArray(body.deps?.refs) ? body.deps.refs : [],
+        selections: Array.isArray(body.deps?.selections) ? body.deps.selections : [],
+        imagePaths,
+        nonVisionImageNotice: images.length > 0 && !supportsVision()
+      };
+      broadcast("turn_start", { text: rawText });
       sendJson(res, 202, { ok: true });
-      try {
-        if (images.length && vision) await agent.prompt(text, images);
-        else await agent.prompt(text);
-      } catch (err) {
-        broadcast("agent_error", { message: err?.message ?? String(err) });
-      } finally {
-        busy = false;
-        broadcast("agent_end", { stats: stats.summary() });
+      void executeTurnLifecycle({
+        kind: "prompt",
+        rawUserInput: rawText,
+        deps,
+        images
+      });
+      return true;
+    }
+    if (url === "/api/continue" && req.method === "POST") {
+      if (busy) {
+        sendJson(res, 409, { error: "agent \u6B63\u5FD9" });
+        return true;
       }
+      const body = await readJson(req);
+      if (body.mode === "chat" || body.mode === "agent") applyMode(body.mode);
+      const hintText = typeof body.text === "string" && body.text.trim() ? body.text.trim() : "\u7EE7\u7EED";
+      const analysis = checkpointStore.analyzeContinuation(hintText, agent.state.messages, true);
+      const ckpt = analysis.checkpoint ?? checkpointStore.getSnapshot();
+      if (!ckpt && agent.state.messages.every((m) => m.role === "system")) {
+        sendJson(res, 400, { error: "\u5F53\u524D\u4F1A\u8BDD\u6682\u65E0\u5F85\u6062\u590D\u6216\u5F85\u7EE7\u7EED\u7684\u4EFB\u52A1" });
+        return true;
+      }
+      broadcast("turn_start", { text: hintText, continued: true });
+      sendJson(res, 202, { ok: true, checkpoint: ckpt });
+      void executeTurnLifecycle({
+        kind: "continue",
+        rawUserInput: hintText,
+        forceContinue: true
+      });
       return true;
     }
     if (url === "/api/abort" && req.method === "POST") {
@@ -10952,7 +12929,9 @@ ${imagePaths.map((item) => `- ${item}`).join("\n")}`;
         sendJson(res, 200, { ok: true, aborted: false });
         return true;
       }
+      userAbortedCurrentRun = true;
       agent.abort();
+      checkpointStore.markInterrupted("\u7528\u6237\u4E3B\u52A8\u4E2D\u6B62\u6267\u884C", "user_aborted", "interrupted");
       broadcast("aborting", {});
       sendJson(res, 200, { ok: true, aborted: true });
       return true;
@@ -10972,7 +12951,11 @@ ${imagePaths.map((item) => `- ${item}`).join("\n")}`;
       return true;
     }
     if (url === "/api/stats" && req.method === "GET") {
-      sendJson(res, 200, { summary: stats.summary(), ledger: runtime.ledger.summary() });
+      sendJson(res, 200, {
+        summary: stats.summary(),
+        ledger: runtime.ledger.summary(),
+        reasonix: reasonix.getOptimizationSummary()
+      });
       return true;
     }
     if (url === "/api/rewind" && req.method === "POST") {
@@ -11006,6 +12989,7 @@ ${imagePaths.map((item) => `- ${item}`).join("\n")}`;
       store.backup(agent.state.messages, "rewind");
       agent.state.messages.splice(cutAt);
       store.save(agent.state.messages);
+      checkpointStore.clear();
       runtime.tracker?.reset();
       runtime.resetCompaction();
       broadcast("rewind", { messages: serializeMessages(agent.state.messages) });
@@ -11015,30 +12999,20 @@ ${imagePaths.map((item) => `- ${item}`).join("\n")}`;
       }
       const imagePaths = Array.isArray(body.imagePaths) ? body.imagePaths.filter((item) => typeof item === "string" && item.trim()).slice(0, 6) : [];
       const images = Array.isArray(body.images) ? body.images.filter((item) => item && typeof item.data === "string" && typeof item.mimeType === "string").slice(0, 6) : [];
-      const vision = supportsVision();
-      let text = rawText;
-      if (imagePaths.length) {
-        text += `
-
-[\u7528\u6237\u4E0A\u4F20\u7684\u56FE\u7247]
-${imagePaths.map((item) => `- ${item}`).join("\n")}`;
-      }
-      if (images.length && !vision) {
-        text += `
-\uFF08\u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301\u56FE\u50CF\u8F93\u5165\uFF0C\u65E0\u6CD5\u76F4\u63A5\u89E3\u6790\u56FE\u7247\u5185\u5BB9\uFF1B\u5982\u9700\u67E5\u770B\u8BF7\u8BA9\u7528\u6237\u63CF\u8FF0\u6216\u5207\u6362\u652F\u6301\u89C6\u89C9\u7684\u6A21\u578B\uFF09`;
-      }
-      busy = true;
-      broadcast("turn_start", { text });
+      const deps = {
+        refs: Array.isArray(body.deps?.refs) ? body.deps.refs : [],
+        selections: Array.isArray(body.deps?.selections) ? body.deps.selections : [],
+        imagePaths,
+        nonVisionImageNotice: images.length > 0 && !supportsVision()
+      };
+      broadcast("turn_start", { text: rawText });
       sendJson(res, 202, { ok: true, reprompted: true });
-      try {
-        if (images.length && vision) await agent.prompt(text, images);
-        else await agent.prompt(text);
-      } catch (err) {
-        broadcast("agent_error", { message: err?.message ?? String(err) });
-      } finally {
-        busy = false;
-        broadcast("agent_end", { stats: stats.summary() });
-      }
+      void executeTurnLifecycle({
+        kind: "prompt",
+        rawUserInput: rawText,
+        deps,
+        images
+      });
       return true;
     }
     if (url === "/api/delete" && req.method === "POST") {
@@ -11085,6 +13059,7 @@ ${imagePaths.map((item) => `- ${item}`).join("\n")}`;
         msgs.splice(startIdx, endIdx - startIdx);
       }
       store.save(agent.state.messages);
+      checkpointStore.clear();
       runtime.tracker?.reset();
       runtime.resetCompaction();
       const serialized = serializeMessages(agent.state.messages);
@@ -11104,6 +13079,7 @@ ${imagePaths.map((item) => `- ${item}`).join("\n")}`;
       const sys = msgs.filter((m) => m?.role === "system");
       msgs.splice(0, msgs.length, ...sys);
       store.save(agent.state.messages);
+      checkpointStore.clear();
       runtime.tracker?.reset();
       runtime.resetCompaction();
       broadcast("history_changed", { messages: [] });
@@ -11152,6 +13128,7 @@ data: ${JSON.stringify({ ok: true })}
           const handled = await handleApi(req, res, url);
           if (!handled) sendJson(res, 404, { error: "unknown api" });
         } catch (err) {
+          aiLogger.log("ERROR", "api_error", { url, error: err?.message ?? String(err) });
           if (!res.headersSent) sendJson(res, 500, { error: err?.message ?? "\u670D\u52A1\u5668\u9519\u8BEF" });
         }
         return;
@@ -11180,6 +13157,7 @@ data: ${JSON.stringify({ ok: true })}
     server,
     port,
     async close() {
+      clearInterval(heartbeatTimer);
       for (const res of clients) res.end();
       clients.clear();
       await new Promise((resolve8) => server.close(() => resolve8()));
@@ -11207,15 +13185,15 @@ function parseArgs(argv) {
     else if (a === "--data-dir" && argv[i + 1]) args.dataDir = argv[++i];
     else if (a === "--mode" && argv[i + 1]) args.mode = argv[++i];
   }
-  args.cwd = path12.resolve(args.cwd);
-  if (!args.dataDir) args.dataDir = path12.join(args.cwd, ".mini-pi");
-  args.dataDir = path12.resolve(args.dataDir);
+  args.cwd = path15.resolve(args.cwd);
+  if (!args.dataDir) args.dataDir = path15.join(args.cwd, ".mini-pi");
+  args.dataDir = path15.resolve(args.dataDir);
   return args;
 }
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  fs13.mkdirSync(args.cwd, { recursive: true });
-  fs13.mkdirSync(args.dataDir, { recursive: true });
+  fs16.mkdirSync(args.cwd, { recursive: true });
+  fs16.mkdirSync(args.dataDir, { recursive: true });
   const api = await createAgentApiServer({
     port: args.port,
     host: args.host,

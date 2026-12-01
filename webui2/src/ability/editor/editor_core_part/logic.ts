@@ -17,6 +17,7 @@ import { indentUnit } from '@codemirror/language'
 import { onRef } from '@/utils'
 import { ContentRegistry } from '@/workbench/content'
 import { readSettings } from '@/store'
+import { extractDiffHunks } from '../shared/diff'
 import { onWorkspaceChanged, readFileContent, writeFileContent } from '../request'
 import type { EditorDraft } from './declare'
 
@@ -514,11 +515,165 @@ const stagedState = onRef({
     version: 0 as number
 })
 
+/// 跨文件 / 跨变更块导航游标
+export interface StagedChangePoint {
+    path: string
+    title: string
+    hunkIndex: number
+    oldStart: number
+    newStart: number
+    newEnd: number
+    header: string
+}
+
+const changeNavState = onRef({
+    activeIndex: 0 as number,
+    activePath: '' as string,
+    activeHunkIndex: 0 as number,
+    focusNonce: 0 as number
+})
+
+let stagedNavigator: {
+    openDiff?: (edit: StagedEdit) => void
+    openFile?: (path: string, startLine: number, endLine: number) => Promise<boolean | void> | void
+} = {}
+
+/**
+ * 注册改动导航回调（由 editor_core_part/index.tsx 在装配时注入）
+ */
+export function registerStagedNavigator(handlers: {
+    openDiff?: (edit: StagedEdit) => void
+    openFile?: (path: string, startLine: number, endLine: number) => Promise<boolean | void> | void
+}): void {
+    stagedNavigator = handlers
+}
+
 /**
  * 通知待确认改动已变化
  */
 function bumpStaged(): void {
     stagedState.version = Number(stagedState.version) + 1
+    if (!stagedEdits.size) {
+        changeNavState.activeIndex = 0
+        changeNavState.activePath = ''
+        changeNavState.activeHunkIndex = 0
+        changeNavState.focusNonce = 0
+    }
+}
+
+/**
+ * 枚举全部待确认改动中的变更块（跨文件按修改顺序拼接）
+ */
+export function listStagedChangePoints(): StagedChangePoint[] {
+    Number(stagedState.version)
+    const points: StagedChangePoint[] = []
+    for (const edit of stagedEdits.values()) {
+        const hunks = extractDiffHunks(edit.before, edit.after, 3)
+        if (hunks.length > 0) {
+            for (const hunk of hunks) {
+                points.push({
+                    path: edit.path,
+                    title: edit.title,
+                    hunkIndex: hunk.index,
+                    oldStart: hunk.oldStart,
+                    newStart: hunk.newStart,
+                    newEnd: Math.max(hunk.newStart, hunk.newStart + Math.max(0, hunk.newLines - 1)),
+                    header: hunk.header
+                })
+            }
+        } else if (edit.before !== edit.after) {
+            points.push({
+                path: edit.path,
+                title: edit.title,
+                hunkIndex: 0,
+                oldStart: 1,
+                newStart: 1,
+                newEnd: 1,
+                header: '@@ -1,1 +1,1 @@'
+            })
+        }
+    }
+    return points
+}
+
+/**
+ * 读取当前变更导航状态（带响应订阅）
+ */
+export function readStagedNavState(): {
+    activeIndex: number
+    activePath: string
+    activeHunkIndex: number
+    focusNonce: number
+    total: number
+    current: StagedChangePoint | null
+} {
+    const points = listStagedChangePoints()
+    const total = points.length
+    const focusNonce = Number(changeNavState.focusNonce)
+    const rawIndex = Number(changeNavState.activeIndex)
+    const activeIndex = total > 0 ? Math.max(0, Math.min(total - 1, rawIndex)) : 0
+    return {
+        activeIndex,
+        activePath: String(changeNavState.activePath),
+        activeHunkIndex: Number(changeNavState.activeHunkIndex),
+        focusNonce,
+        total,
+        current: total > 0 ? points[activeIndex] : null
+    }
+}
+
+/**
+ * 跳转到指定索引的变更块；若当前正在浏览 Diff 页签或指定 diff 模式，则在 Diff 中切换定位
+ */
+export function jumpToStagedChange(index: number, mode: 'auto' | 'diff' | 'editor' = 'auto'): void {
+    const points = listStagedChangePoints()
+    if (!points.length) return
+    const targetIdx = ((index % points.length) + points.length) % points.length
+    const point = points[targetIdx]
+    const edit = stagedEdits.get(point.path)
+    if (!edit) return
+
+    changeNavState.activeIndex = targetIdx
+    changeNavState.activePath = point.path
+    changeNavState.activeHunkIndex = point.hunkIndex
+    changeNavState.focusNonce = Number(changeNavState.focusNonce) + 1
+
+    const currentActiveKey = ContentRegistry.activeKey?.() ?? ''
+    const useDiff = mode === 'diff' || (mode === 'auto' && currentActiveKey.startsWith('diff:'))
+    if (useDiff && stagedNavigator.openDiff) {
+        stagedNavigator.openDiff(edit)
+        return
+    }
+    if (stagedNavigator.openFile) {
+        void stagedNavigator.openFile(point.path, point.newStart, point.newEnd)
+    } else {
+        revealEditorLines(point.path, point.newStart, point.newEnd)
+    }
+}
+
+/**
+ * 上一处 / 下一处变更块跳转（支持跨文件循环定位）
+ */
+export function navigateStagedChange(delta: number, mode: 'auto' | 'diff' | 'editor' = 'auto'): void {
+    const points = listStagedChangePoints()
+    if (!points.length) return
+    const hasFocused = Number(changeNavState.focusNonce) > 0
+    const cur = Number(changeNavState.activeIndex)
+    const nextIdx = hasFocused ? cur + delta : delta >= 0 ? 0 : points.length - 1
+    jumpToStagedChange(nextIdx, mode)
+}
+
+/**
+ * 当用户点击某个文件胶囊查看 Diff 时，把游标同步到该文件的第一处变更
+ */
+export function focusStagedFileChange(path: string): void {
+    const points = listStagedChangePoints()
+    const idx = points.findIndex(pt => pt.path === path)
+    if (idx < 0) return
+    changeNavState.activeIndex = idx
+    changeNavState.activePath = points[idx].path
+    changeNavState.activeHunkIndex = points[idx].hunkIndex
+    changeNavState.focusNonce = Number(changeNavState.focusNonce) + 1
 }
 
 /**

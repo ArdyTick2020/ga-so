@@ -67,11 +67,11 @@ export function SettingsTemplete({ onClose }: SettingsDialogProps) {
                 </div>
             )}
             footer={null}
-            width="min(880px, 92vw)"
+            width="min(920px, 94vw)"
             centered
             destroyOnHidden
             className="settings-dialog"
-            styles={{ body: { padding: 0, height: 'min(560px, 68vh)', display: 'flex' } }}
+            styles={{ body: { padding: 0, height: 'min(640px, 82vh)', display: 'flex', minHeight: 0 } }}
             onCancel={() => {
                 settingsFacade.close()
                 onClose?.()

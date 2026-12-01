@@ -1,21 +1,18 @@
 /**
  * mini-pi 的 HTTP API 服务（不含静态资源托管）。
  *
- * 同一套接口同时供两种进程使用：
- * - `server.ts`      → 旧的 Web UI 服务（API + 静态托管 webui/）
- * - `pi-agent.ts`    → 作为 webserver 的子进程运行，只暴露 API，并强制沙箱根
- *
  * 接口：
- *   GET  /api/state   → 当前模型 / 模式 / 忙碌状态 / 历史消息 / 统计
- *   GET  /api/events  → SSE 事件流（delta / tool_start / tool_end / turn_end / ...）
- *   POST /api/prompt  → { text, images?, imagePaths?, mode? } 启动一轮对话（busy 时 409）
- *   POST /api/abort   → 中止当前轮
- *   POST /api/mode    → { mode: "chat" | "agent" } 切换只读 / 可写工作模式
- *   GET  /api/stats   → 会话用量与缓存记账
- *   POST /api/rewind  → { seq, text? } 撤回并可选重发
- *   POST /api/confirm → { ok } 回应目录信任确认
- *   POST /api/model   → { modelId?, thinkingLevel? } 切换模型
- *   GET/POST/PUT/DELETE /api/models/custom → 自定义模型 CRUD
+ *   GET  /api/state                → 当前模型 / 模式 / 忙碌状态 / 检查点 / Prompt 模板 / Reasonix 状态
+ *   GET  /api/events               → SSE 事件流（含 15s 心跳保活、重试进度、Reasonix 态、断点状态）
+ *   POST /api/prompt               → 启动对话（支持分离的 deps 依赖注入，不污染 session.jsonl）
+ *   POST /api/continue             → 从中断点精确续接任务
+ *   POST /api/abort                → 中止当前轮
+ *   POST /api/mode                 → 切换 chat(只读) / agent(全量)
+ *   GET  /api/stats                → 用量统计、缓存记账与 Reasonix 优化率指标
+ *   GET/PUT /api/prompt-template   → 获取 / 更新动态 Prompt 模板
+ *   POST /api/prompt-template/reset→ 恢复默认 Prompt 模板
+ *   POST /api/rewind / delete / clear / confirm / export
+ *   GET/POST/PUT/DELETE /api/models/custom → 自定义模型 CRUD（configId 与 Model ID 解耦）
  */
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -27,8 +24,13 @@ import {
 	saveCustomModels,
 	syncCustomProviders,
 	customProviderId,
+	generateCustomConfigId,
+	isDuplicateCustomModelConfig,
 	type CustomModelEntry,
 } from "./custom-models.ts";
+import { sortAgentTools } from "./reasonix.ts";
+import { isContinuationInstruction } from "./task-checkpoint.ts";
+import type { ExternalDependenciesInput } from "./prompt-template.ts";
 
 export interface AgentApiServerOptions {
 	/** 监听端口，0 表示由系统分配 */
@@ -40,7 +42,7 @@ export interface AgentApiServerOptions {
 	mode?: Mode;
 	/** 工作目录：工具执行的 cwd */
 	cwd: string;
-	/** 数据目录：会话、统计、自定义模型、信任记录 */
+	/** 数据目录：会话、统计、自定义模型、信任记录、日志 */
 	dataDir: string;
 	/** 沙箱根：设置后工具无法读写该目录之外的内容 */
 	sandboxRoot?: string;
@@ -53,12 +55,12 @@ export interface AgentApiServerOptions {
 export interface AgentApiServer {
 	runtime: MiniPiRuntime;
 	server: http.Server;
-	/** 实际监听端口 */
 	port: number;
 	close(): Promise<void>;
 }
 
-/** 把 AgentMessage[] 压成前端需要的轻量结构；user 消息带全局序号 seq（撤回/删除定位用） */
+const MAX_AUTO_CORRECTIONS = 2;
+
 function serializeMessages(messages: any[]): unknown[] {
 	let userSeq = -1;
 	return messages
@@ -82,18 +84,29 @@ function serializeMessages(messages: any[]): unknown[] {
 						return null;
 					})
 					.filter(Boolean);
-				return { role: "assistant", parts, errorMessage: m.errorMessage ?? null, timestamp };
+				return {
+					role: "assistant",
+					parts,
+					stopReason: m.stopReason ?? null,
+					errorMessage: m.errorMessage ?? null,
+					timestamp,
+				};
 			}
 			if (m.role === "toolResult") {
 				const text = (m.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n");
-				return { role: "toolResult", toolName: m.toolName ?? (m as any).toolCallId ?? "tool", text, isError: !!m.isError, timestamp };
+				return {
+					role: "toolResult",
+					toolName: m.toolName ?? (m as any).toolCallId ?? "tool",
+					text,
+					isError: !!m.isError,
+					timestamp,
+				};
 			}
 			return null;
 		})
 		.filter(Boolean);
 }
 
-/** 读取请求体（上限 20MB，与文件接口保持一致） */
 function readBody(req: http.IncomingMessage): Promise<Buffer> {
 	return new Promise((resolve, reject) => {
 		const chunks: Buffer[] = [];
@@ -112,13 +125,11 @@ function readBody(req: http.IncomingMessage): Promise<Buffer> {
 	});
 }
 
-/** 统一 JSON 输出 */
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
 	res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
 	res.end(JSON.stringify(payload));
 }
 
-/** 解析 JSON 请求体，空体按 {} 处理 */
 async function readJson(req: http.IncomingMessage): Promise<any> {
 	const raw = (await readBody(req)).toString("utf8").trim();
 	if (!raw) return {};
@@ -129,17 +140,16 @@ async function readJson(req: http.IncomingMessage): Promise<any> {
 	}
 }
 
-/** 校验自定义模型条目 */
 function invalidEntry(e: any): string | null {
 	if (!e || typeof e.id !== "string" || !String(e.id).trim()) return "模型 ID 不能为空";
-	if (!/^[A-Za-z0-9._:-]+$/.test(String(e.id).trim())) return "模型 ID 只能包含字母、数字和 . _ : -";
+	if (!/^[A-Za-z0-9._:/-]+$/.test(String(e.id).trim())) return "模型 ID 只能包含字母、数字和 . _ : / -";
 	if (typeof e.baseUrl !== "string" || !String(e.baseUrl).trim()) return "Base URL 不能为空";
 	return null;
 }
 
-/** 规范化条目：去空白、可选字段仅在设置时写入 */
-function normalizeEntry(e: any): CustomModelEntry {
+function normalizeEntry(e: any, existingConfigId?: string): CustomModelEntry {
 	return {
+		configId: existingConfigId || (typeof e.configId === "string" && e.configId.trim() ? e.configId.trim() : undefined),
 		id: String(e.id).trim(),
 		name: e.name ? String(e.name).trim() : undefined,
 		baseUrl: String(e.baseUrl).trim(),
@@ -151,16 +161,37 @@ function normalizeEntry(e: any): CustomModelEntry {
 	};
 }
 
-/**
- * 创建并启动 API 服务
- * @param options 端口、模式、工作目录、数据目录与沙箱根
- * @returns 服务句柄（含运行时，便于测试与关停）
- */
+function countUserMessages(messages: any[]): number {
+	return messages.filter((m) => m?.role === "user").length;
+}
+
+/** 清理尾部失败/未闭合的消息，使 `agent.continue()` 可安全续接而不破坏角色交替契约 */
+function repairTailForContinuation(messages: any[]): "can_continue" | "needs_prompt" {
+	if (!messages.length) return "needs_prompt";
+	const last = messages[messages.length - 1];
+	if (last?.role === "user" || last?.role === "toolResult") {
+		return "can_continue";
+	}
+	if (last?.role === "assistant") {
+		if (last.stopReason === "error" || last.stopReason === "aborted" || !last.stopReason) {
+			// 未产生有效工具结果的失败 assistant 消息安全移除，由任务检查点记录其失败原因并重新推进
+			messages.pop();
+			if (messages.length > 0) {
+				const tail = messages[messages.length - 1];
+				if (tail?.role === "user" || tail?.role === "toolResult") {
+					return "can_continue";
+				}
+			}
+		}
+		return "needs_prompt";
+	}
+	return "needs_prompt";
+}
+
 export async function createAgentApiServer(options: AgentApiServerOptions): Promise<AgentApiServer> {
 	const cwd = path.resolve(options.cwd);
 	const host = options.host ?? "127.0.0.1";
 
-	// 信任确认：经 SSE 发给前端，等 POST /api/confirm 回应
 	let pendingConfirm: ((ok: boolean) => void) | null = null;
 	const confirmCb = (msg: string) =>
 		new Promise<boolean>((resolve) => {
@@ -177,19 +208,18 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 		sandboxRoot: options.sandboxRoot,
 		confirm: confirmCb,
 	});
-	const { agent, stats, store } = runtime;
+	const { agent, stats, store, aiLogger, checkpointStore, promptTemplates, reasonix } = runtime;
 
 	let busy = false;
+	let userAbortedCurrentRun = false;
 
-	// 工具集快照：chat 模式保留只读工具（read / ls / grep），切回 agent 时恢复全量
-	const fullTools = agent.state.tools.slice();
+	const fullTools = sortAgentTools(agent.state.tools.slice());
 	const READ_ONLY_NAMES = new Set(["read", "ls", "grep"]);
-	const chatTools = fullTools.filter((tool: any) => READ_ONLY_NAMES.has(tool.name));
+	const chatTools = sortAgentTools(fullTools.filter((tool: any) => READ_ONLY_NAMES.has(tool.name)));
 	const fullSystemPrompt = agent.state.systemPrompt;
 	const chatSystemPrompt = `${fullSystemPrompt}\n\n# 当前模式：聊天（只读）\n- 你的任务是回答问题、解释代码、给出修改建议。\n- 禁止调用任何写入类工具（write / edit / bash），不要修改用户文件。\n- 需要确认代码结构或检索位置时可用 ls / grep / read 工具。\n- 需要改动时，用带目标文件路径的代码块（如 \`\`\`ts:src/app.ts 或 \`\`\`diff:src/app.ts）给出建议，并提示用户可直接点击「应用」或切到 Agent 模式执行。\n- 引用文件位置时请使用相对路径加行号（如 \`src/app.ts:10-25\`），方便用户点击跳转。`;
 	let agentMode: "agent" | "chat" = runtime.mode === "plan" ? "chat" : "agent";
 
-	/** 应用工作模式：chat 只读，agent 全量；systemPrompt 落在首条 system 消息上 */
 	function applyMode(next: "agent" | "chat"): void {
 		agentMode = next === "chat" ? "chat" : "agent";
 		agent.state.tools = agentMode === "chat" ? chatTools.slice() : fullTools.slice();
@@ -203,35 +233,78 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 		}
 		broadcast("mode_changed", { agentMode });
 	}
+
 	const clients = new Set<http.ServerResponse>();
 
 	function broadcast(event: string, data: unknown) {
 		const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-		for (const res of clients) res.write(payload);
+		for (const res of clients) {
+			try {
+				if (!res.writableEnded && !res.destroyed) {
+					res.write(payload);
+				} else {
+					clients.delete(res);
+				}
+			} catch {
+				clients.delete(res);
+			}
+		}
+	}
+
+	const heartbeatTimer = setInterval(() => {
+		for (const res of clients) {
+			try {
+				if (!res.writableEnded && !res.destroyed) {
+					res.write(": ping\n\n");
+				} else {
+					clients.delete(res);
+				}
+			} catch {
+				clients.delete(res);
+			}
+		}
+	}, 15_000);
+	heartbeatTimer.unref?.();
+
+	function customConfigIdOfProvider(provider: string): string | undefined {
+		const s = String(provider);
+		return s.startsWith("custom:") ? s.slice("custom:".length) : undefined;
 	}
 
 	function listAvailableModels() {
-		return runtime.models.getModels().map((m: any) => ({
-			id: m.id,
-			name: m.name,
-			provider: m.provider,
-			custom: String(m.provider).startsWith("custom:"),
-			vision: Array.isArray(m.input) && m.input.includes("image"),
-		}));
+		return runtime.models.getModels().map((m: any) => {
+			const cfgId = customConfigIdOfProvider(m.provider);
+			return {
+				configId: cfgId ?? `${m.provider}/${m.id}`,
+				id: m.id,
+				name: m.name,
+				provider: m.provider,
+				baseUrl: m.baseUrl,
+				custom: Boolean(cfgId),
+				vision: Array.isArray(m.input) && m.input.includes("image"),
+			};
+		});
 	}
 
 	function currentModelLabel() {
 		return `${agent.state.model.provider}/${agent.state.model.id}`;
 	}
 
+	function currentConfigId() {
+		const cfg = customConfigIdOfProvider(agent.state.model.provider);
+		return cfg ?? `${agent.state.model.provider}/${agent.state.model.id}`;
+	}
+
 	function publishModelsChanged() {
 		broadcast("models_changed", {
 			availableModels: listAvailableModels(),
 			customModels: loadCustomModels(options.dataDir),
+			model: currentModelLabel(),
+			modelId: agent.state.model.id,
+			configId: currentConfigId(),
 		});
 	}
 
-	// agent 事件 → SSE
 	agent.subscribe((event: any) => {
 		switch (event.type) {
 			case "message_update": {
@@ -240,15 +313,21 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 				else if (ame?.type === "thinking_delta" && ame.delta) broadcast("thinking_delta", { text: ame.delta });
 				break;
 			}
+			case "message_retry": {
+				broadcast("stream_retry", {
+					attempt: event.attempt,
+					maxAttempts: event.maxAttempts,
+					delayMs: event.delayMs,
+					errorMessage: event.errorMessage,
+				});
+				break;
+			}
 			case "tool_execution_start": {
 				const toolName = String(event.toolName ?? "");
 				const args = (event.args ?? {}) as Record<string, unknown>;
 				const extra: Record<string, unknown> = {};
-				// 写类工具在真正执行前把原文带给前端，避免前端异步读取时已被覆盖
 				if ((toolName === "write" || toolName === "edit") && typeof args.path === "string") {
-					const target = path.isAbsolute(args.path)
-						? args.path
-						: path.resolve(options.cwd, args.path);
+					const target = path.isAbsolute(args.path) ? args.path : path.resolve(options.cwd, args.path);
 					try {
 						extra.before = fs.readFileSync(target, "utf8");
 						extra.exists = true;
@@ -266,17 +345,159 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 					isError: event.isError,
 					durationMs: event.durationMs ?? 0,
 				});
+				broadcast("task_checkpoint", { checkpoint: checkpointStore.getSnapshot() });
 				break;
-			case "turn_end":
-				broadcast("turn_end", { messages: serializeMessages(agent.state.messages) });
+			case "turn_end": {
+				const decision = runtime.getLastLoopDecision();
+				const optMetrics = runtime.getLastOptimizationMetrics();
+				if (decision) {
+					broadcast("reasonix_state", {
+						...decision,
+						optimization: optMetrics,
+						summary: reasonix.getOptimizationSummary(),
+					});
+				}
+				broadcast("turn_end", {
+					messages: serializeMessages(agent.state.messages),
+					checkpoint: checkpointStore.getSnapshot(),
+				});
 				break;
+			}
 		}
 	});
 
-	/** 当前模型是否接受图片输入：前端据此决定是否上传二进制 */
 	function supportsVision(): boolean {
 		const input = agent.state.model.input as unknown;
 		return Array.isArray(input) && input.includes("image");
+	}
+
+	async function executeTurnLifecycle(opts: {
+		kind: "prompt" | "continue";
+		rawUserInput: string;
+		deps?: ExternalDependenciesInput;
+		images?: any[];
+		forceContinue?: boolean;
+		extraRecoveryNote?: string;
+	}) {
+		busy = true;
+		userAbortedCurrentRun = false;
+		const reqId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+		const isCont = opts.forceContinue || isContinuationInstruction(opts.rawUserInput);
+
+		// 若属于续接请求且存在中断检查点，则沿用原任务目标与进度；否则新建任务检查点
+		const seqEstimate = Math.max(0, countUserMessages(agent.state.messages));
+		const existingCkpt = checkpointStore.getSnapshot();
+		const canReuse = isCont && Boolean(existingCkpt && (existingCkpt.status === "interrupted" || existingCkpt.status === "loop_aborted"));
+		if (opts.kind === "prompt") {
+			checkpointStore.startTask(opts.rawUserInput, seqEstimate, canReuse);
+		} else {
+			const goal = existingCkpt?.goal || opts.rawUserInput || "继续执行上一项未完成任务";
+			checkpointStore.startTask(goal, Math.max(0, seqEstimate - 1), true);
+		}
+		broadcast("task_checkpoint", { checkpoint: checkpointStore.getSnapshot() });
+		aiLogger.log("INFO", opts.kind === "continue" ? "task_continue_start" : "task_prompt_start", {
+			reqId,
+			rawLength: opts.rawUserInput.length,
+			isContinuation: isCont,
+			reusedCheckpoint: canReuse,
+			model: currentModelLabel(),
+			agentMode,
+		});
+
+		try {
+			let recoveryNote = opts.extraRecoveryNote;
+			let attemptKind = opts.kind;
+			let forceContFlag = Boolean(opts.forceContinue);
+
+			while (true) {
+				runtime.setActivePromptContext({
+					requestId: `${reqId}-${Math.random().toString(36).slice(2, 5)}`,
+					rawUserInput: opts.rawUserInput,
+					deps: opts.deps,
+					forceContinue: forceContFlag,
+					extraRecoveryNote: recoveryNote,
+				});
+
+				if (attemptKind === "continue") {
+					const modeTail = repairTailForContinuation(agent.state.messages as any[]);
+					if (modeTail === "can_continue") {
+						await agent.continue();
+					} else {
+						await agent.prompt(opts.rawUserInput || "请继续完成未完成的部分");
+					}
+				} else {
+					const vision = supportsVision();
+					if (opts.images?.length && vision) {
+						await agent.prompt(opts.rawUserInput, opts.images);
+					} else {
+						await agent.prompt(opts.rawUserInput);
+					}
+				}
+
+				const loopDecision = runtime.getLastLoopDecision();
+				if (loopDecision?.confirmedLoop && !userAbortedCurrentRun) {
+					const attempts = checkpointStore.incrementAutoCorrection();
+					if (attempts <= MAX_AUTO_CORRECTIONS) {
+						const ckpt = checkpointStore.getSnapshot();
+						const completedSummaries = (ckpt?.completedSteps ?? []).filter((s) => s.ok).map((s) => s.summary);
+						recoveryNote = reasonix.buildAutoCorrectionInstruction(
+							ckpt?.goal || opts.rawUserInput,
+							loopDecision,
+							completedSummaries,
+						);
+						broadcast("reasonix_recovering", {
+							attempt: attempts,
+							maxAttempts: MAX_AUTO_CORRECTIONS,
+							reason: loopDecision.reason,
+						});
+						aiLogger.log("WARN", "reasonix_auto_correction", {
+							attempt: attempts,
+							maxAttempts: MAX_AUTO_CORRECTIONS,
+							reason: loopDecision.reason,
+						});
+
+						// 准备下一次纠偏接管：如果最后一轮是重复文本而非 toolResult，移除重复失败的 assistant 气泡，保持角色配对合法
+						const msgs = agent.state.messages as any[];
+						if (msgs.length > 0 && msgs[msgs.length - 1]?.role === "assistant") {
+							const lastAssistant = msgs[msgs.length - 1];
+							const hasToolCalls = (lastAssistant.content ?? []).some((b: any) => b?.type === "toolCall");
+							if (!hasToolCalls) {
+								msgs.pop();
+							}
+						}
+						attemptKind = "continue";
+						forceContFlag = true;
+						continue;
+					}
+
+					// 已达到最大纠偏次数：安全终止并给前端明确提示，防止继续烧 Token
+					broadcast("reasonix_halted", {
+						reason: loopDecision.reason,
+						attempts: MAX_AUTO_CORRECTIONS,
+						checkpoint: checkpointStore.getSnapshot(),
+					});
+					aiLogger.log("ERROR", "reasonix_halted_max_attempts", {
+						attempts: MAX_AUTO_CORRECTIONS,
+						reason: loopDecision.reason,
+					});
+				}
+				break;
+			}
+		} catch (err: any) {
+			const message = err?.message ?? String(err);
+			checkpointStore.markInterrupted(message, "run_exception", "interrupted");
+			aiLogger.log("ERROR", "run_exception", { error: message });
+			broadcast("agent_error", { message, checkpoint: checkpointStore.getSnapshot() });
+		} finally {
+			runtime.setActivePromptContext(null);
+			busy = false;
+			broadcast("task_checkpoint", { checkpoint: checkpointStore.getSnapshot() });
+			broadcast("agent_end", {
+				stats: stats.summary(),
+				reasonix: reasonix.getOptimizationSummary(),
+				checkpoint: checkpointStore.getSnapshot(),
+			});
+		}
 	}
 
 	async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, url: string): Promise<boolean> {
@@ -285,6 +506,7 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 				demo: options.demo,
 				model: currentModelLabel(),
 				modelId: agent.state.model.id,
+				configId: currentConfigId(),
 				availableModels: listAvailableModels(),
 				customModels: loadCustomModels(options.dataDir),
 				thinkingLevel: agent.state.thinkingLevel ?? "off",
@@ -295,6 +517,9 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 				mcpErrors: runtime.mcpErrors,
 				messages: serializeMessages(agent.state.messages),
 				stats: stats.summary(),
+				reasonix: reasonix.getOptimizationSummary(),
+				taskCheckpoint: checkpointStore.getSnapshot(),
+				promptTemplate: promptTemplates.getState(),
 				cwd,
 				sandboxRoot: options.sandboxRoot ?? null,
 			});
@@ -303,12 +528,28 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 
 		if (url === "/api/model" && req.method === "POST") {
 			const body = await readJson(req);
+			const configId = typeof body.configId === "string" ? body.configId : undefined;
+			const provider = typeof body.provider === "string" ? body.provider : undefined;
 			const modelId = typeof body.modelId === "string" ? body.modelId : undefined;
 			const thinkingLevel = typeof body.thinkingLevel === "string" ? body.thinkingLevel : undefined;
-			if (modelId !== undefined) {
-				const found = runtime.models.getModels().find((m: any) => m.id === modelId);
+
+			if (configId !== undefined || modelId !== undefined) {
+				const allModels = runtime.models.getModels() as any[];
+				let found: any;
+				if (configId) {
+					const targetCustomProvider = customProviderId(configId);
+					found = allModels.find(
+						(m) => m.provider === targetCustomProvider || `${m.provider}/${m.id}` === configId,
+					);
+				}
+				if (!found && provider && modelId) {
+					found = allModels.find((m) => m.provider === provider && m.id === modelId);
+				}
+				if (!found && modelId) {
+					found = allModels.find((m) => m.id === modelId);
+				}
 				if (!found) {
-					sendJson(res, 404, { error: `模型 ${modelId} 不存在` });
+					sendJson(res, 404, { error: `模型 ${configId || modelId} 不存在` });
 					return true;
 				}
 				agent.state.model = found;
@@ -316,13 +557,24 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 			if (thinkingLevel !== undefined) {
 				(agent.state as any).thinkingLevel = thinkingLevel;
 			}
+			aiLogger.log("INFO", "model_changed", {
+				configId: currentConfigId(),
+				modelId: agent.state.model.id,
+				thinkingLevel: agent.state.thinkingLevel ?? "off",
+			});
 			broadcast("model_changed", {
 				model: currentModelLabel(),
 				modelId: agent.state.model.id,
+				configId: currentConfigId(),
 				thinkingLevel: agent.state.thinkingLevel ?? "off",
 				vision: supportsVision(),
 			});
-			sendJson(res, 200, { ok: true, modelId: agent.state.model.id, thinkingLevel: agent.state.thinkingLevel ?? "off" });
+			sendJson(res, 200, {
+				ok: true,
+				modelId: agent.state.model.id,
+				configId: currentConfigId(),
+				thinkingLevel: agent.state.thinkingLevel ?? "off",
+			});
 			return true;
 		}
 
@@ -338,90 +590,102 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 				sendJson(res, 400, { error: invalid });
 				return true;
 			}
-			const entry = normalizeEntry(body);
 			const entries = loadCustomModels(options.dataDir);
-			if (entries.some((e) => e.id === entry.id)) {
-				sendJson(res, 409, { error: `自定义模型 ${entry.id} 已存在` });
+			const entry = normalizeEntry(body);
+			if (isDuplicateCustomModelConfig(entries, entry)) {
+				sendJson(res, 409, { error: `完全相同的模型配置（${entry.id} @ ${entry.baseUrl} + 当前 API Key）已存在` });
 				return true;
 			}
-			if (listAvailableModels().some((m) => !m.custom && m.id === entry.id)) {
-				sendJson(res, 409, { error: `ID ${entry.id} 与内置模型冲突` });
-				return true;
-			}
+			const existingIds = new Set(entries.map((e) => e.configId!).filter(Boolean));
+			entry.configId = generateCustomConfigId(entry.id, existingIds);
 			entries.push(entry);
-			saveCustomModels(options.dataDir, entries);
-			syncCustomProviders(runtime.models, entries);
+			const saved = saveCustomModels(options.dataDir, entries);
+			syncCustomProviders(runtime.models, saved);
 			publishModelsChanged();
-			sendJson(res, 200, { ok: true });
+			sendJson(res, 200, { ok: true, configId: entry.configId });
 			return true;
 		}
 
 		if (url === "/api/models/custom" && req.method === "PUT") {
 			const body = await readJson(req);
-			const originalId = typeof body.originalId === "string" ? body.originalId : "";
+			const targetKey =
+				typeof body.originalConfigId === "string" && body.originalConfigId.trim()
+					? body.originalConfigId.trim()
+					: typeof body.originalId === "string"
+						? body.originalId.trim()
+						: "";
 			const invalid = invalidEntry(body.model);
-			if (invalid || !originalId) {
-				sendJson(res, 400, { error: invalid || "缺少 originalId" });
+			if (invalid || !targetKey) {
+				sendJson(res, 400, { error: invalid || "缺少 originalConfigId" });
 				return true;
 			}
 			const entries = loadCustomModels(options.dataDir);
-			const idx = entries.findIndex((e) => e.id === originalId);
+			let idx = entries.findIndex((e) => e.configId === targetKey);
+			if (idx < 0) idx = entries.findIndex((e) => e.id === targetKey);
 			if (idx < 0) {
-				sendJson(res, 404, { error: `模型 ${originalId} 不存在` });
+				sendJson(res, 404, { error: `模型配置 ${targetKey} 不存在` });
 				return true;
 			}
-			const entry = normalizeEntry(body.model);
-			if (entry.id !== originalId) {
-				if (entries.some((e) => e.id === entry.id)) {
-					sendJson(res, 409, { error: `自定义模型 ${entry.id} 已存在` });
-					return true;
-				}
-				if (listAvailableModels().some((m) => !m.custom && m.id === entry.id)) {
-					sendJson(res, 409, { error: `ID ${entry.id} 与内置模型冲突` });
-					return true;
-				}
+			const targetConfigId = entries[idx].configId!;
+			const entry = normalizeEntry(body.model, targetConfigId);
+			if (isDuplicateCustomModelConfig(entries, entry, targetConfigId)) {
+				sendJson(res, 409, { error: `完全相同的模型配置（${entry.id} @ ${entry.baseUrl} + 当前 API Key）已存在` });
+				return true;
 			}
 			entries[idx] = entry;
-			saveCustomModels(options.dataDir, entries);
-			syncCustomProviders(runtime.models, entries);
-			if (agent.state.model.provider === customProviderId(originalId)) {
-				const updated = runtime.models.getModel(customProviderId(entry.id), entry.id);
+			const saved = saveCustomModels(options.dataDir, entries);
+			syncCustomProviders(runtime.models, saved);
+			if (agent.state.model.provider === customProviderId(targetConfigId)) {
+				const updated = runtime.models.getModel(customProviderId(targetConfigId), entry.id);
 				if (updated) {
 					agent.state.model = updated;
 					broadcast("model_changed", {
 						model: currentModelLabel(),
 						modelId: updated.id,
+						configId: currentConfigId(),
 						thinkingLevel: agent.state.thinkingLevel ?? "off",
 						vision: supportsVision(),
 					});
 				}
 			}
 			publishModelsChanged();
-			sendJson(res, 200, { ok: true });
+			sendJson(res, 200, { ok: true, configId: targetConfigId });
 			return true;
 		}
 
 		if (url === "/api/models/custom" && req.method === "DELETE") {
-			const deleteId = new URLSearchParams(((req.url ?? "").split("?")[1]) ?? "").get("id") ?? "";
-			if (!deleteId) {
-				sendJson(res, 400, { error: "缺少 id 参数" });
+			const qs = new URLSearchParams((req.url ?? "").split("?")[1] ?? "");
+			const deleteConfigId = qs.get("configId") ?? "";
+			const deleteId = qs.get("id") ?? "";
+			const target = deleteConfigId || deleteId;
+			if (!target) {
+				sendJson(res, 400, { error: "缺少 configId 或 id 参数" });
 				return true;
 			}
 			const entries = loadCustomModels(options.dataDir);
-			const next = entries.filter((e) => e.id !== deleteId);
+			let removedConfigId = "";
+			const next = entries.filter((e) => {
+				const match = deleteConfigId ? e.configId === deleteConfigId : e.configId === deleteId || e.id === deleteId;
+				if (match && !removedConfigId) {
+					removedConfigId = e.configId || e.id;
+					return false;
+				}
+				return true;
+			});
 			if (next.length === entries.length) {
-				sendJson(res, 404, { error: `模型 ${deleteId} 不存在` });
+				sendJson(res, 404, { error: `模型配置 ${target} 不存在` });
 				return true;
 			}
-			saveCustomModels(options.dataDir, next);
-			syncCustomProviders(runtime.models, next);
-			if (agent.state.model.provider === customProviderId(deleteId)) {
+			const saved = saveCustomModels(options.dataDir, next);
+			syncCustomProviders(runtime.models, saved);
+			if (agent.state.model.provider === customProviderId(removedConfigId)) {
 				const fallback = runtime.models.getModel(runtime.providerId, options.demo ? "faux-1" : "deepseek-chat");
 				if (fallback) {
 					agent.state.model = fallback;
 					broadcast("model_changed", {
 						model: currentModelLabel(),
 						modelId: fallback.id,
+						configId: currentConfigId(),
 						thinkingLevel: agent.state.thinkingLevel ?? "off",
 						vision: supportsVision(),
 					});
@@ -429,6 +693,36 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 			}
 			publishModelsChanged();
 			sendJson(res, 200, { ok: true });
+			return true;
+		}
+
+		if (url === "/api/prompt-template" && req.method === "GET") {
+			sendJson(res, 200, promptTemplates.getState());
+			return true;
+		}
+
+		if (url === "/api/prompt-template" && req.method === "PUT") {
+			const body = await readJson(req);
+			if (typeof body.template !== "string") {
+				sendJson(res, 400, { error: "template 必须为字符串" });
+				return true;
+			}
+			const nextState = promptTemplates.save(body.template);
+			aiLogger.log("INFO", "prompt_template_saved", {
+				isDefault: nextState.isDefault,
+				length: nextState.template.length,
+				warnings: nextState.warnings,
+			});
+			broadcast("prompt_template_changed", nextState);
+			sendJson(res, 200, nextState);
+			return true;
+		}
+
+		if (url === "/api/prompt-template/reset" && req.method === "POST") {
+			const nextState = promptTemplates.reset();
+			aiLogger.log("INFO", "prompt_template_reset", {});
+			broadcast("prompt_template_changed", nextState);
+			sendJson(res, 200, nextState);
 			return true;
 		}
 
@@ -443,7 +737,6 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 				sendJson(res, 400, { error: "text 不能为空" });
 				return true;
 			}
-			// 模式随每轮一起下发：保证本轮工具集与前端显示一致
 			if (body.mode === "chat" || body.mode === "agent") applyMode(body.mode);
 
 			const imagePaths: string[] = Array.isArray(body.imagePaths)
@@ -451,31 +744,51 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 				: [];
 			const images = Array.isArray(body.images)
 				? body.images
-					.filter((item: any) => item && typeof item.data === "string" && typeof item.mimeType === "string")
-					.slice(0, 6)
+						.filter((item: any) => item && typeof item.data === "string" && typeof item.mimeType === "string")
+						.slice(0, 6)
 				: [];
-			const vision = Array.isArray((agent.state.model as any).input) && (agent.state.model as any).input.includes("image");
 
-			let text = rawText;
-			if (imagePaths.length) {
-				text += `\n\n[用户上传的图片]\n${imagePaths.map((item) => `- ${item}`).join("\n")}`;
-			}
-			if (images.length && !vision) {
-				text += `\n（当前模型不支持图像输入，无法直接解析图片内容；如需查看请让用户描述或切换支持视觉的模型）`;
-			}
+			const deps: ExternalDependenciesInput = {
+				refs: Array.isArray(body.deps?.refs) ? body.deps.refs : [],
+				selections: Array.isArray(body.deps?.selections) ? body.deps.selections : [],
+				imagePaths,
+				nonVisionImageNotice: images.length > 0 && !supportsVision(),
+			};
 
-			busy = true;
-			broadcast("turn_start", { text });
+			broadcast("turn_start", { text: rawText });
 			sendJson(res, 202, { ok: true });
-			try {
-				if (images.length && vision) await agent.prompt(text, images);
-				else await agent.prompt(text);
-			} catch (err: any) {
-				broadcast("agent_error", { message: err?.message ?? String(err) });
-			} finally {
-				busy = false;
-				broadcast("agent_end", { stats: stats.summary() });
+			void executeTurnLifecycle({
+				kind: "prompt",
+				rawUserInput: rawText,
+				deps,
+				images,
+			});
+			return true;
+		}
+
+		if (url === "/api/continue" && req.method === "POST") {
+			if (busy) {
+				sendJson(res, 409, { error: "agent 正忙" });
+				return true;
 			}
+			const body = await readJson(req);
+			if (body.mode === "chat" || body.mode === "agent") applyMode(body.mode);
+			const hintText = typeof body.text === "string" && body.text.trim() ? body.text.trim() : "继续";
+			const analysis = checkpointStore.analyzeContinuation(hintText, agent.state.messages, true);
+			const ckpt = analysis.checkpoint ?? checkpointStore.getSnapshot();
+
+			if (!ckpt && agent.state.messages.every((m: any) => m.role === "system")) {
+				sendJson(res, 400, { error: "当前会话暂无待恢复或待继续的任务" });
+				return true;
+			}
+
+			broadcast("turn_start", { text: hintText, continued: true });
+			sendJson(res, 202, { ok: true, checkpoint: ckpt });
+			void executeTurnLifecycle({
+				kind: "continue",
+				rawUserInput: hintText,
+				forceContinue: true,
+			});
 			return true;
 		}
 
@@ -484,7 +797,9 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 				sendJson(res, 200, { ok: true, aborted: false });
 				return true;
 			}
+			userAbortedCurrentRun = true;
 			agent.abort();
+			checkpointStore.markInterrupted("用户主动中止执行", "user_aborted", "interrupted");
 			broadcast("aborting", {});
 			sendJson(res, 200, { ok: true, aborted: true });
 			return true;
@@ -506,7 +821,11 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 		}
 
 		if (url === "/api/stats" && req.method === "GET") {
-			sendJson(res, 200, { summary: stats.summary(), ledger: runtime.ledger.summary() });
+			sendJson(res, 200, {
+				summary: stats.summary(),
+				ledger: runtime.ledger.summary(),
+				reasonix: reasonix.getOptimizationSummary(),
+			});
 			return true;
 		}
 
@@ -541,7 +860,7 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 			store.backup(agent.state.messages, "rewind");
 			(agent.state.messages as any).splice(cutAt);
 			store.save(agent.state.messages);
-			// 回滚后清前缀指纹与压缩缓存：下一轮按新会话重建
+			checkpointStore.clear();
 			runtime.tracker?.reset();
 			runtime.resetCompaction();
 			broadcast("rewind", { messages: serializeMessages(agent.state.messages) });
@@ -555,30 +874,24 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 				: [];
 			const images = Array.isArray(body.images)
 				? body.images
-					.filter((item: any) => item && typeof item.data === "string" && typeof item.mimeType === "string")
-					.slice(0, 6)
+						.filter((item: any) => item && typeof item.data === "string" && typeof item.mimeType === "string")
+						.slice(0, 6)
 				: [];
-			const vision = supportsVision();
-			let text = rawText;
-			if (imagePaths.length) {
-				text += `\n\n[用户上传的图片]\n${imagePaths.map((item) => `- ${item}`).join("\n")}`;
-			}
-			if (images.length && !vision) {
-				text += `\n（当前模型不支持图像输入，无法直接解析图片内容；如需查看请让用户描述或切换支持视觉的模型）`;
-			}
+			const deps: ExternalDependenciesInput = {
+				refs: Array.isArray(body.deps?.refs) ? body.deps.refs : [],
+				selections: Array.isArray(body.deps?.selections) ? body.deps.selections : [],
+				imagePaths,
+				nonVisionImageNotice: images.length > 0 && !supportsVision(),
+			};
 
-			busy = true;
-			broadcast("turn_start", { text });
+			broadcast("turn_start", { text: rawText });
 			sendJson(res, 202, { ok: true, reprompted: true });
-			try {
-				if (images.length && vision) await agent.prompt(text, images);
-				else await agent.prompt(text);
-			} catch (err: any) {
-				broadcast("agent_error", { message: err?.message ?? String(err) });
-			} finally {
-				busy = false;
-				broadcast("agent_end", { stats: stats.summary() });
-			}
+			void executeTurnLifecycle({
+				kind: "prompt",
+				rawUserInput: rawText,
+				deps,
+				images,
+			});
 			return true;
 		}
 
@@ -619,15 +932,14 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 			}
 			store.backup(agent.state.messages, "delete");
 			if (target === "assistant") {
-				// 只删该轮用户的回复部分（assistant + toolResult），保留用户消息
 				if (endIdx > startIdx + 1) {
 					msgs.splice(startIdx + 1, endIdx - (startIdx + 1));
 				}
 			} else {
-				// 删除整轮对话（user + 对应的 assistant / toolResult）
 				msgs.splice(startIdx, endIdx - startIdx);
 			}
 			store.save(agent.state.messages);
+			checkpointStore.clear();
 			runtime.tracker?.reset();
 			runtime.resetCompaction();
 			const serialized = serializeMessages(agent.state.messages);
@@ -648,6 +960,7 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 			const sys = msgs.filter((m) => m?.role === "system");
 			msgs.splice(0, msgs.length, ...sys);
 			store.save(agent.state.messages);
+			checkpointStore.clear();
 			runtime.tracker?.reset();
 			runtime.resetCompaction();
 			broadcast("history_changed", { messages: [] });
@@ -681,7 +994,6 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 	const server = http.createServer((req, res) => {
 		const url = (req.url ?? "/").split("?")[0];
 		void (async () => {
-			// ---- SSE ----
 			if (url === "/api/events" && req.method === "GET") {
 				res.writeHead(200, {
 					"Content-Type": "text/event-stream",
@@ -694,18 +1006,17 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 				return;
 			}
 
-			// ---- API ----
 			if (url.startsWith("/api/")) {
 				try {
 					const handled = await handleApi(req, res, url);
 					if (!handled) sendJson(res, 404, { error: "unknown api" });
 				} catch (err: any) {
+					aiLogger.log("ERROR", "api_error", { url, error: err?.message ?? String(err) });
 					if (!res.headersSent) sendJson(res, 500, { error: err?.message ?? "服务器错误" });
 				}
 				return;
 			}
 
-			// ---- 静态资源 / 其它 ----
 			if (req.method === "GET") {
 				if (options.handleStatic) {
 					options.handleStatic(req, res, url);
@@ -733,6 +1044,7 @@ export async function createAgentApiServer(options: AgentApiServerOptions): Prom
 		server,
 		port,
 		async close() {
+			clearInterval(heartbeatTimer);
 			for (const res of clients) res.end();
 			clients.clear();
 			await new Promise<void>((resolve) => server.close(() => resolve()));

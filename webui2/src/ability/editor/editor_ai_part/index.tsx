@@ -61,10 +61,14 @@ export function registerAiPanel(): void {
                 icon: 'Download',
                 title: '导出对话记录 (Markdown)',
                 onClick: () => {
-                    void exportChatHistory('md').then(ok => {
-                        if (ok) message.success('已导出对话记录（Markdown）')
-                        else message.info('暂无可导出的对话记录')
-                    })
+                    void exportChatHistory('md')
+                        .then(ok => {
+                            if (ok) message.success('已导出对话记录（Markdown）')
+                            else message.info('暂无可导出的对话记录')
+                        })
+                        .catch(err => {
+                            message.error(err instanceof Error ? err.message : '导出对话记录失败')
+                        })
                 }
             },
             {
@@ -95,10 +99,14 @@ export function registerAiPanel(): void {
                 icon: 'FileText',
                 label: '导出对话记录 (.md)',
                 onSelect: () => {
-                    void exportChatHistory('md').then(ok => {
-                        if (ok) message.success('已导出 Markdown 对话记录')
-                        else message.info('暂无可导出的对话记录')
-                    })
+                    void exportChatHistory('md')
+                        .then(ok => {
+                            if (ok) message.success('已导出 Markdown 对话记录')
+                            else message.info('暂无可导出的对话记录')
+                        })
+                        .catch(err => {
+                            message.error(err instanceof Error ? err.message : '导出 Markdown 失败')
+                        })
                 }
             },
             {
@@ -106,10 +114,14 @@ export function registerAiPanel(): void {
                 icon: 'FileCode2',
                 label: '导出对话记录 (.json)',
                 onSelect: () => {
-                    void exportChatHistory('json').then(ok => {
-                        if (ok) message.success('已导出 JSON 对话记录')
-                        else message.info('暂无可导出的对话记录')
-                    })
+                    void exportChatHistory('json')
+                        .then(ok => {
+                            if (ok) message.success('已导出 JSON 对话记录')
+                            else message.info('暂无可导出的对话记录')
+                        })
+                        .catch(err => {
+                            message.error(err instanceof Error ? err.message : '导出 JSON 失败')
+                        })
                 }
             }
         ],

@@ -7,6 +7,7 @@ import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
 import { mountWebUi } from "./common/static";
 import { appConfig } from "./config/app.config";
+import { RuntimeFileLogger } from "./runtime-module/runtime-core/logs/runtime-file.logger";
 import { WorkspaceWatchService } from "./runtime-module/runtime-core/workspace/workspace-watch.service";
 
 /**
@@ -15,12 +16,13 @@ import { WorkspaceWatchService } from "./runtime-module/runtime-core/workspace/w
  */
 async function bootstrap(): Promise<void> {
 	const config = appConfig();
-	const logger = new Logger("Bootstrap");
 
 	mkdirSync(config.workspaceRoot, { recursive: true });
 	mkdirSync(config.dataDir, { recursive: true });
 
-	const app = await NestFactory.create<NestExpressApplication>(AppModule);
+	const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true });
+	app.useLogger(app.get(RuntimeFileLogger));
+	const logger = new Logger("Bootstrap");
 	app.useBodyParser("json", { limit: "50mb" });
 	app.useBodyParser("urlencoded", { limit: "50mb", extended: true });
 	app.setGlobalPrefix(config.globalPrefix);

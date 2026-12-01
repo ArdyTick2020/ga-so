@@ -118,11 +118,23 @@ export interface AiImageRef {
 
 /// 可切换的大模型
 export interface AiModelOption {
+    configId?: string
     id: string
     name: string
     provider?: string
+    baseUrl?: string
     custom?: boolean
     vision?: boolean
+}
+
+/// 任务检查点摘要：支持中断后一键续接恢复
+export interface AiTaskCheckpoint {
+    taskId: string
+    goal: string
+    status: 'idle' | 'running' | 'interrupted' | 'completed' | 'loop_aborted'
+    interruptReason?: string
+    completedStepsCount: number
+    updatedAt: number
 }
 
 /// 上下文搜索命中：按消息定位，点击后滚动并高亮
@@ -141,9 +153,12 @@ export interface AiChatView {
     mode: AiMode
     connected: boolean
     error: string
+    statusNotice: string
     confirm: string
+    checkpoint: AiTaskCheckpoint | null
     model: string
     modelId: string
+    modelConfigId: string
     availableModels: AiModelOption[]
     thinkingLevel: string
     vision: boolean

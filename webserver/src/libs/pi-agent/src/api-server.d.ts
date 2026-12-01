@@ -11,7 +11,7 @@ export interface AgentApiServerOptions {
     mode?: Mode;
     /** 工作目录：工具执行的 cwd */
     cwd: string;
-    /** 数据目录：会话、统计、自定义模型、信任记录 */
+    /** 数据目录：会话、统计、自定义模型、信任记录、日志 */
     dataDir: string;
     /** 沙箱根：设置后工具无法读写该目录之外的内容 */
     sandboxRoot?: string;
@@ -23,13 +23,7 @@ export interface AgentApiServerOptions {
 export interface AgentApiServer {
     runtime: MiniPiRuntime;
     server: http.Server;
-    /** 实际监听端口 */
     port: number;
     close(): Promise<void>;
 }
-/**
- * 创建并启动 API 服务
- * @param options 端口、模式、工作目录、数据目录与沙箱根
- * @returns 服务句柄（含运行时，便于测试与关停）
- */
 export declare function createAgentApiServer(options: AgentApiServerOptions): Promise<AgentApiServer>;

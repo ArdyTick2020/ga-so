@@ -17,9 +17,11 @@ import {
     applyCodeBlockToTarget,
     attachImages,
     connectAgent,
+    continueTask,
     deleteAiMessage,
     discardAllChanges,
     discardChange,
+    dismissCheckpoint,
     dismissError,
     ensureState,
     focusMessage,
@@ -296,6 +298,22 @@ export function AiChatPanel() {
         [targetPicker, view.messages]
     )
 
+    const modelSelectOptions = useMemo(() => {
+        const nameCounts = new Map<string, number>()
+        for (const m of view.availableModels) {
+            nameCounts.set(m.name, (nameCounts.get(m.name) ?? 0) + 1)
+        }
+        return view.availableModels.map(item => {
+            const host = item.baseUrl ? item.baseUrl.replace(/^https?:\/\//, '').split('/')[0] : ''
+            const dup = (nameCounts.get(item.name) ?? 0) > 1
+            const suffix = [item.vision ? '识图' : '', dup && host ? host : ''].filter(Boolean).join(' · ')
+            return {
+                value: item.configId || item.id,
+                label: suffix ? `${item.name} · ${suffix}` : item.name
+            }
+        })
+    }, [view.availableModels])
+
     const scrollToBottom = useCallback(() => {
         const list = listRef.current
         if (!list) return
@@ -473,13 +491,10 @@ export function AiChatPanel() {
                 <Select
                     className="ai-model-select"
                     size="small"
-                    value={view.modelId || undefined}
+                    value={view.modelConfigId || view.modelId || undefined}
                     placeholder={view.model || '默认模型'}
                     popupMatchSelectWidth={false}
-                    options={view.availableModels.map(item => ({
-                        value: item.id,
-                        label: `${item.name}${item.vision ? ' · 识图' : ''}`
-                    }))}
+                    options={modelSelectOptions}
                     onChange={changeModel}
                     title="切换模型"
                 />
@@ -500,6 +515,28 @@ export function AiChatPanel() {
                     <span className="ai-notice__text">{view.confirm}</span>
                     <button type="button" className="ai-notice__btn" onClick={() => void resolveConfirm(false)}>拒绝</button>
                     <button type="button" className="ai-notice__btn ai-notice__btn--primary" onClick={() => void resolveConfirm(true)}>允许</button>
+                </div>
+            ) : null}
+
+            {view.statusNotice ? (
+                <div className="ai-notice ai-notice--info">
+                    <Lucide icon="Loader2" size="0.9em" className="ai-spin" />
+                    <span className="ai-notice__text" title={view.statusNotice}>{view.statusNotice}</span>
+                </div>
+            ) : null}
+
+            {view.checkpoint && (view.checkpoint.status === 'interrupted' || view.checkpoint.status === 'loop_aborted') && !view.sending ? (
+                <div className="ai-notice ai-notice--checkpoint">
+                    <Lucide icon="History" size="0.9em" />
+                    <span className="ai-notice__text" title={view.checkpoint.goal}>
+                        上次任务已中断（已完成 {view.checkpoint.completedStepsCount} 步）：{view.checkpoint.goal}
+                    </span>
+                    <button type="button" className="ai-notice__btn ai-notice__btn--primary" onClick={() => void continueTask()}>
+                        继续执行
+                    </button>
+                    <button type="button" className="ai-notice__btn" onClick={dismissCheckpoint}>
+                        忽略
+                    </button>
                 </div>
             ) : null}
 

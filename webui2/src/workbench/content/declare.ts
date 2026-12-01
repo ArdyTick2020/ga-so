@@ -79,6 +79,7 @@ export namespace ContentSlotFacade {
         open?: (doc: Doc, opts?: { preview?: boolean }) => void
         close?: (key: string) => void
         activate?: (key: string) => void
+        activeKey?: () => string
         update?: (key: string, patch: Partial<Doc>) => void
         setVisible?: (visible: boolean) => void
         setPushed?: (pushed: boolean) => void

@@ -1,4 +1,4 @@
-import { watch, type FSWatcher } from "node:fs";
+import { readdirSync, watch, type FSWatcher } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import type * as http from "node:http";
 import * as path from "node:path";
@@ -63,6 +63,7 @@ export class WorkspaceWatchService implements OnModuleInit, OnModuleDestroy {
 	private wss: WebSocketServer | null = null;
 	private attachedServer: http.Server | null = null;
 	private watcher: FSWatcher | null = null;
+	private fallbackDirWatchers = new Map<string, FSWatcher>();
 	private heartbeatTimer: NodeJS.Timeout | null = null;
 	private flushTimer: NodeJS.Timeout | null = null;
 	private pendingFiles = new Set<string>();
@@ -106,6 +107,14 @@ export class WorkspaceWatchService implements OnModuleInit, OnModuleDestroy {
 			// 忽略关闭异常
 		}
 		this.watcher = null;
+		for (const w of this.fallbackDirWatchers.values()) {
+			try {
+				w.close();
+			} catch {
+				// 忽略
+			}
+		}
+		this.fallbackDirWatchers.clear();
 
 		if (this.attachedServer) {
 			this.attachedServer.off("upgrade", this.upgradeHandler);
@@ -200,15 +209,64 @@ export class WorkspaceWatchService implements OnModuleInit, OnModuleDestroy {
 		} catch {
 			// 忽略
 		}
-		try {
-			this.watcher = watch(this.root, { recursive: false }, (_eventType, filename) => {
-				this.handleFsEvent(typeof filename === "string" ? filename : "");
-			});
-			this.watcher.on("error", () => {
-				// 降级后避免抛错中断服务
-			});
-		} catch {
-			this.watcher = null;
+		this.watcher = null;
+		for (const w of this.fallbackDirWatchers.values()) {
+			try {
+				w.close();
+			} catch {
+				// 忽略
+			}
+		}
+		this.fallbackDirWatchers.clear();
+
+		// 按 BFS 遍历非忽略子目录（最多 300 个），避免不支持 recursive watch 的环境丢失深层变动
+		const queue: string[] = [this.root];
+		const MAX_FALLBACK_DIRS = 300;
+		const attachDir = (dirAbs: string) => {
+			if (this.destroyed || this.fallbackDirWatchers.has(dirAbs) || this.fallbackDirWatchers.size >= MAX_FALLBACK_DIRS) {
+				return;
+			}
+			try {
+				const relDir = path.relative(this.root, dirAbs).replace(/\\/g, "/");
+				const w = watch(dirAbs, { recursive: false }, (_eventType, filename) => {
+					const base = typeof filename === "string" ? filename : "";
+					const combined = relDir ? (base ? `${relDir}/${base}` : relDir) : base;
+					this.handleFsEvent(combined);
+					// 若有新子目录出现，顺便补挂监听
+					if (base) {
+						const candidate = path.join(dirAbs, base);
+						if (!this.fallbackDirWatchers.has(candidate)) {
+							try {
+								const entries = readdirSync(candidate);
+								void entries;
+								attachDir(candidate);
+							} catch {
+								// 非目录或已删除
+							}
+						}
+					}
+				});
+				w.on("error", () => {
+					this.fallbackDirWatchers.delete(dirAbs);
+				});
+				this.fallbackDirWatchers.set(dirAbs, w);
+			} catch {
+				// 忽略无权或已消失目录
+			}
+		};
+
+		while (queue.length > 0 && this.fallbackDirWatchers.size < MAX_FALLBACK_DIRS) {
+			const cur = queue.shift()!;
+			attachDir(cur);
+			try {
+				const dirents = readdirSync(cur, { withFileTypes: true });
+				for (const d of dirents) {
+					if (!d.isDirectory() || IGNORED_SEGMENTS.has(d.name)) continue;
+					queue.push(path.join(cur, d.name));
+				}
+			} catch {
+				// 忽略
+			}
 		}
 	}
 
@@ -233,8 +291,12 @@ export class WorkspaceWatchService implements OnModuleInit, OnModuleDestroy {
 		const parentKey = segments.length > 1
 			? `${this.rootKey}/${segments.slice(0, -1).join("/")}`
 			: this.rootKey;
+		const grandParentKey = segments.length > 2
+			? `${this.rootKey}/${segments.slice(0, -2).join("/")}`
+			: "";
 		this.pendingFiles.add(fullKey);
 		this.pendingDirs.add(parentKey);
+		if (grandParentKey) this.pendingDirs.add(grandParentKey);
 		this.scheduleFlush();
 	}
 
