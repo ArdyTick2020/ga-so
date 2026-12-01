@@ -1,7 +1,7 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description 树状结构逻辑：展开 / 选中状态、首个叶子定位与节点查找
+ * @description 树状结构逻辑：Set 化 O(1) 展开 / 选中状态、首个叶子定位与节点查找
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
@@ -13,12 +13,12 @@ import type { TreeNode, TreeProps } from './declare'
  * @param nodes 节点数据
  * @returns 初始展开的 key 集合
  */
-export function initExpandedKeys(nodes: TreeNode[]): string[] {
-    const keys: string[] = []
+export function initExpandedKeys(nodes: TreeNode[]): Set<string> {
+    const keys = new Set<string>()
     const collect = (list: TreeNode[]): void => {
         for (const node of list) {
-            if (node.isExpanded) keys.push(node.key)
-            if (node.children) collect(node.children)
+            if (node.isExpanded) keys.add(node.key)
+            if (node.children?.length) collect(node.children)
         }
     }
     collect(nodes)
@@ -68,28 +68,78 @@ export function resolveSelectKey(nodes: TreeNode[], key: string, selectFirstLeaf
 }
 
 /**
+ * 查找待命名行（draft: true）的全部祖先节点 key，用于创建于折叠目录时自动展开
+ */
+function draftAncestors(nodes: TreeNode[], trail: string[] = []): string[] {
+    for (const node of nodes) {
+        if (node.draft) return trail
+        if (node.children?.length) {
+            const hit = draftAncestors(node.children, [...trail, node.key])
+            if (hit.length) return hit
+        }
+    }
+    return []
+}
+
+/**
  * 树的展开 / 选中状态与行交互
  * @param props 组件属性
  * @returns 模板所需的展开、选中状态与交互方法
  */
 export function useTreeState(props: TreeProps) {
-    const [expandedKeys, setExpandedKeys] = useState<string[]>(() => initExpandedKeys(props.treeData))
+    const [innerExpandedKeys, setInnerExpandedKeys] = useState<Set<string>>(() => initExpandedKeys(props.treeData))
     const [selectedKey, setSelectedKey] = useState<string>(props.selectedKey ?? '')
+    const controlledExpanded = props.expandedKeys
+    const expandedKeys = controlledExpanded ?? innerExpandedKeys
 
     // 受控选中：外部变化时同步内部选中态
     useEffect(() => {
         setSelectedKey(props.selectedKey ?? '')
     }, [props.selectedKey])
 
+    const applyExpandedKeys = (updater: (prev: ReadonlySet<string>) => Set<string>): void => {
+        if (controlledExpanded) {
+            const next = updater(controlledExpanded)
+            props.onExpandedChange?.(next)
+            return
+        }
+        setInnerExpandedKeys(prev => {
+            const next = updater(prev)
+            props.onExpandedChange?.(next)
+            return next
+        })
+    }
+
+    // 待命名行落在已折叠目录下时自动展开祖先，确保输入框可见
+    useEffect(() => {
+        const ancestors = draftAncestors(props.treeData)
+        if (!ancestors.length) return
+        const missing = ancestors.filter(key => !expandedKeys.has(key))
+        if (!missing.length) return
+        applyExpandedKeys(prev => {
+            const next = new Set(prev)
+            for (const key of missing) next.add(key)
+            return next
+        })
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [props.treeData])
+
     /**
-     * 切换展开状态并上抛
-     * @param key 节点 key
+     * 切换展开状态并按需触发懒加载 / 刷新
+     * @param node 被点击的目录节点
      */
-    const toggleExpand = (key: string): void => {
-        setExpandedKeys(prev => (
-            prev.includes(key) ? prev.filter(item => item !== key) : [...prev, key]
-        ))
-        props.onToggle?.(key)
+    const toggleExpand = (node: TreeNode): void => {
+        const expanding = !expandedKeys.has(node.key)
+        applyExpandedKeys(prev => {
+            const next = new Set(prev)
+            if (next.has(node.key)) next.delete(node.key)
+            else next.add(node.key)
+            return next
+        })
+        props.onToggle?.(node.key)
+        if (expanding) {
+            props.onExpand?.(node)
+        }
     }
 
     /**

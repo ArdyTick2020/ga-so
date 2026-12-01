@@ -12,6 +12,7 @@ import {
 	mergeClientIdentity,
 	normalizeContext,
 	PI_ATTRIBUTION,
+	retryAssistantCall,
 	type SystemMessage,
 	type ToolResultMessage,
 	type ToolStateChanges,
@@ -405,70 +406,111 @@ async function streamAssistantResponse(
 
 	const llmContext = normalizeContext({ messages: llmMessages });
 
-	// Resolve API key (important for expiring tokens)
-	const resolvedApiKey =
-		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
+	let committedPartial = false;
 
-	const response = await streamFunction(config.model, llmContext, {
-		...config,
-		apiKey: resolvedApiKey,
-		identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
-		signal,
-	});
-	// Record the requested level, whichever stream function answered.
-	const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+	const streamOnce = async (): Promise<AssistantMessage> => {
+		const resolvedApiKey =
+			(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
 
-	let partialMessage: AssistantMessage | null = null;
-	let addedPartial = false;
+		let response: Awaited<ReturnType<StreamFn>>;
+		try {
+			response = await streamFunction(config.model, llmContext, {
+				...config,
+				apiKey: resolvedApiKey,
+				identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
+				signal,
+			});
+		} catch (error) {
+			return {
+				role: "assistant",
+				content: [{ type: "text", text: "" }],
+				api: config.model.api,
+				provider: config.model.provider,
+				model: config.model.id,
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: signal?.aborted ? "aborted" : "error",
+				errorMessage: error instanceof Error ? error.message : String(error),
+				timestamp: Date.now(),
+			};
+		}
 
-	for await (const event of response) {
-		switch (event.type) {
-			case "start":
-				partialMessage = event.partial;
-				context.messages.push(partialMessage);
-				addedPartial = true;
-				await emit({ type: "message_start", message: { ...partialMessage } });
-				break;
+		const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
 
-			case "text_start":
-			case "text_delta":
-			case "text_end":
-			case "thinking_start":
-			case "thinking_delta":
-			case "thinking_end":
-			case "toolcall_start":
-			case "toolcall_delta":
-			case "toolcall_end":
-				if (partialMessage) {
+		let partialMessage: AssistantMessage | null = null;
+		let addedPartial = false;
+
+		for await (const event of response) {
+			switch (event.type) {
+				case "start":
 					partialMessage = event.partial;
-					context.messages[context.messages.length - 1] = partialMessage;
-					await emit({
-						type: "message_update",
-						assistantMessageEvent: event,
-						message: { ...partialMessage },
-					});
-				}
-				break;
+					context.messages.push(partialMessage);
+					addedPartial = true;
+					committedPartial = true;
+					await emit({ type: "message_start", message: { ...partialMessage } });
+					break;
 
-			case "done":
-			case "error": {
-				const finalMessage = await result();
-				if (addedPartial) {
-					context.messages[context.messages.length - 1] = finalMessage;
-				} else {
-					context.messages.push(finalMessage);
+				case "text_start":
+				case "text_delta":
+				case "text_end":
+				case "thinking_start":
+				case "thinking_delta":
+				case "thinking_end":
+				case "toolcall_start":
+				case "toolcall_delta":
+				case "toolcall_end":
+					if (partialMessage) {
+						partialMessage = event.partial;
+						context.messages[context.messages.length - 1] = partialMessage;
+						await emit({
+							type: "message_update",
+							assistantMessageEvent: event,
+							message: { ...partialMessage },
+						});
+					}
+					break;
+
+				case "done":
+				case "error": {
+					const finalMessage = await result();
+					if (addedPartial) {
+						context.messages[context.messages.length - 1] = finalMessage;
+					}
+					return finalMessage;
 				}
-				if (!addedPartial) {
-					await emit({ type: "message_start", message: { ...finalMessage } });
-				}
-				await emit({ type: "message_end", message: finalMessage });
-				return finalMessage;
 			}
 		}
-	}
 
-	const finalMessage = await result();
-	if (addedPartial) {
+		const finalMessage = await result();
+		if (addedPartial) {
+			context.messages[context.messages.length - 1] = finalMessage;
+		}
+		return finalMessage;
+	};
+
+	const finalMessage = await retryAssistantCall(streamOnce, config.retryPolicy, signal, {
+		onRetryScheduled: async (attempt, maxAttempts, delayMs, errorMessage) => {
+			if (committedPartial) {
+				context.messages.pop();
+				committedPartial = false;
+			}
+			await emit({
+				type: "message_retry",
+				attempt,
+				maxAttempts,
+				delayMs,
+				errorMessage,
+			});
+		},
+	});
+
+	if (committedPartial) {
 		context.messages[context.messages.length - 1] = finalMessage;
 	} else {
 		context.messages.push(finalMessage);

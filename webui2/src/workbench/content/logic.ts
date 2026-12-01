@@ -62,12 +62,16 @@ const widthHost = (): HTMLElement => {
     return document.querySelector<HTMLElement>('.work-bench') ?? document.documentElement
 }
 
+/// 活动栏+间距基准宽度与主内容区保留最小宽度（未缩放 px）
+const ACTIVITY_BAR_BASE = 43
+const PANEL_GUTTER_BASE = 24
+const MIN_EDITOR_BASE = 240
+
 /**
  * 写入侧边面板宽度：像素基准乘等比缩放，写到 .work-bench 上供面板与内容区让位共用
  * @param base 宽度基准（px）
  */
 const writePanelWidth = (base: number): void => {
-    panelBase = base
     widthHost().style.setProperty(SIDE_PANEL_WIDTH_VAR, `calc(${base}px * var(--wb-scale))`)
 }
 
@@ -76,16 +80,46 @@ const writePanelWidth = (base: number): void => {
  * @param base 宽度基准（px）
  */
 const writeRightPanelWidth = (base: number): void => {
-    rightPanelBase = base
     widthHost().style.setProperty(SIDE_PANEL_RIGHT_WIDTH_VAR, `calc(${base}px * var(--wb-scale))`)
+}
+
+/**
+ * 计算当前视口下可分配给左右侧栏的宽度上限，避免双侧同开或缩窄视口时互相遮挡
+ */
+const resolveSideBudget = (): number => {
+    const scale = resolveScale()
+    const viewportW = typeof window === 'undefined' ? 1440 : window.innerWidth
+    const barActual = Math.max(40, ACTIVITY_BAR_BASE * scale)
+    const minEditorActual = Math.max(240, MIN_EDITOR_BASE * scale)
+    const availableActual = Math.max(200, viewportW - barActual - PANEL_GUTTER_BASE - minEditorActual)
+    return Math.max(180, Math.floor(availableActual / scale))
+}
+
+/**
+ * 按当前左右侧栏开关状态与视口宽度钳制实际应用宽度（保留 panelBase 用户偏好）
+ */
+const syncPanelWidths = (): void => {
+    const budget = resolveSideBudget()
+    let left = Math.min(SIDE_PANEL_WIDTH_RANGE.max, Math.max(SIDE_PANEL_WIDTH_RANGE.min, panelBase))
+    let right = Math.min(SIDE_PANEL_RIGHT_WIDTH_RANGE.max, Math.max(SIDE_PANEL_RIGHT_WIDTH_RANGE.min, rightPanelBase))
+    if (state.pushed && state.pushedRight && left + right > budget) {
+        const ratio = budget / (left + right)
+        left = Math.max(160, Math.floor(left * ratio))
+        right = Math.max(180, Math.floor(budget - left))
+    } else if (state.pushed && left > budget) {
+        left = Math.max(180, Math.floor(budget))
+    } else if (state.pushedRight && right > budget) {
+        right = Math.max(200, Math.floor(budget))
+    }
+    writePanelWidth(left)
+    writeRightPanelWidth(right)
 }
 
 /**
  * 确保右侧弹出栏宽度已写入：仅在变量缺失时补默认值，保留用户拖动后的宽度
  */
 export function ensureRightPanelWidth(): void {
-    if (widthHost().style.getPropertyValue(SIDE_PANEL_RIGHT_WIDTH_VAR)) return
-    writeRightPanelWidth(SIDE_PANEL_RIGHT_WIDTH_RANGE.default)
+    syncPanelWidths()
 }
 
 /**
@@ -232,9 +266,14 @@ const startResize = (e: ReactMouseEvent<HTMLElement>, side: 'left' | 'right'): v
     const stopMove = onWindow('mousemove', event => {
         const delta = ((event as MouseEvent).clientX - startX) / scale
         const next = startBase + (isRight ? -delta : delta)
-        const width = Math.min(range.max, Math.max(range.min, next))
-        if (isRight) writeRightPanelWidth(width)
-        else writePanelWidth(width)
+        const otherUsed = isRight
+            ? (state.pushed ? panelBase : 0)
+            : (state.pushedRight ? rightPanelBase : 0)
+        const maxAllowed = Math.max(range.min, Math.min(range.max, resolveSideBudget() - otherUsed))
+        const width = Math.min(maxAllowed, Math.max(range.min, next))
+        if (isRight) rightPanelBase = width
+        else panelBase = width
+        syncPanelWidths()
     })
     const finish = (): void => {
         stopMove()
@@ -259,15 +298,18 @@ export const ContentRegistry: ContentSlotFacade.Facade = {
         if (!state.docs.length) state.visible = false
     },
     activate: activateDoc,
+    activeKey: () => state.activeKey,
     update: updateDoc,
     setVisible(visible) {
         state.visible = visible
     },
     setPushed(pushed) {
         state.pushed = pushed
+        syncPanelWidths()
     },
     setPushedRight(pushed) {
         state.pushedRight = pushed
+        syncPanelWidths()
     },
     // 动作插位：同 key 覆盖（便于重复注册时刷新回调），新 key 追加
     registerAction(action) {
@@ -327,11 +369,13 @@ export function useMainland(): ContentProxyData {
     }, [revision, visible])
 
     useLayoutEffect(() => {
-        // 基准尺寸随视口变化，窗口缩放后重判溢出
+        // 基准尺寸随视口变化，窗口缩放后重判溢出并钳制左右侧栏宽度
         const onResize = (): void => {
+            syncPanelWidths()
             syncOverflow()
             updateShadows(listRef.current)
         }
+        syncPanelWidths()
         window.addEventListener('resize', onResize)
         return () => window.removeEventListener('resize', onResize)
     }, [])

@@ -54,10 +54,22 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: calc(16px * var(--wb-scale));
-    height: calc(16px * var(--wb-scale));
+    width: max(15px, calc(16px * var(--wb-scale)));
+    height: max(15px, calc(16px * var(--wb-scale)));
     flex-shrink: 0;
     transition: transform .15s;
+}
+
+.tree-toggle--empty {
+    pointer-events: none;
+}
+
+.tree-spin {
+    animation: tree-rotate 1s linear infinite;
+}
+
+@keyframes tree-rotate {
+    to { transform: rotate(360deg); }
 }
 
 .tree-dot {
@@ -78,7 +90,7 @@
 .tree-edit {
     flex: 1 1 auto;
     min-width: 0;
-    height: calc(22px * var(--wb-scale));
+    height: max(22px, calc(22px * var(--wb-scale)));
     padding: 0 var(--wb-space-xs);
     border: var(--wb-border-width) solid var(--wb-color-focus);
     border-radius: var(--wb-radius-sm);

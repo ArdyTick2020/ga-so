@@ -51,4 +51,6 @@ export interface CompleteResponse {
 	prefix: string;
 	/** 索引规模，排障用 */
 	stats: { files: number; symbols: number };
+	/** 服务端计算耗时（毫秒） */
+	elapsedMs?: number;
 }

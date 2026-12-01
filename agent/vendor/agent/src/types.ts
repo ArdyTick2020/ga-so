@@ -7,6 +7,7 @@ import type {
 	JsonValue,
 	Message,
 	Model,
+	RetryPolicy,
 	SimpleStreamOptions,
 	TextContent,
 	Tool,
@@ -251,6 +252,7 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 *
 	 * Contract: must not throw or reject. Return undefined when no key is available.
 	 */
+	retryPolicy?: RetryPolicy;
 	getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 
 	/**
@@ -536,6 +538,7 @@ export type AgentEvent =
 	| { type: "message_start"; message: AgentMessage }
 	// Only emitted for assistant messages during streaming
 	| { type: "message_update"; message: AgentMessage; assistantMessageEvent: AssistantMessageEvent }
+	| { type: "message_retry"; attempt: number; maxAttempts: number; delayMs: number; errorMessage: string }
 	| { type: "message_end"; message: AgentMessage }
 	// Tool execution lifecycle
 	| { type: "tool_execution_start"; toolCallId: string; toolName: string; args: any }

@@ -7,8 +7,12 @@ import * as path from "node:path";
  */
 const projectRoot = path.resolve(__dirname, "../..");
 
-/** 默认全局工作区：resource/META-INF/target，前端与 pi-agent 都只能在这一层内活动 */
-const DEFAULT_WORKSPACE = path.join(projectRoot, "src", "resource", "META-INF", "target");
+/** 默认全局工作区：优先源码内的 resource/META-INF/target，独立部署 dist 时回退到 dist/resource/META-INF/target */
+function resolveDefaultWorkspace(): string {
+	const srcTarget = path.join(projectRoot, "src", "resource", "META-INF", "target");
+	if (existsSync(path.join(projectRoot, "src"))) return srcTarget;
+	return path.join(__dirname, "..", "resource", "META-INF", "target");
+}
 
 /**
  * 前端产物目录：优先取当前配置文件同级的 resource（打包后为 dist/resource），
@@ -19,9 +23,10 @@ function resolvePublicDir(): string {
 	return existsSync(path.join(bundled, "index.html")) ? bundled : path.join(projectRoot, "src", "resource");
 }
 
-/** pi-agent 入口：优先用构建产物，其次用源码目录里打包好的副本 */
+/** pi-agent 入口：优先取同级构建产物（dist/libs/pi-agent），其次工程内构建/源码副本 */
 function resolveAgentEntry(): string {
 	const candidates = [
+		path.join(__dirname, "..", "libs", "pi-agent", "index.js"),
 		path.join(projectRoot, "dist", "libs", "pi-agent", "index.js"),
 		path.join(projectRoot, "src", "libs", "pi-agent", "index.js"),
 	];
@@ -53,7 +58,7 @@ export function appConfig(): AppConfig {
 		port: Number(process.env.PORT ?? 8787),
 		globalPrefix: process.env.GLOBAL_PREFIX ?? "api",
 		projectRoot,
-		workspaceRoot: path.resolve(process.env.WORKSPACE_ROOT ?? DEFAULT_WORKSPACE),
+		workspaceRoot: path.resolve(process.env.WORKSPACE_ROOT ?? resolveDefaultWorkspace()),
 		dataDir: path.resolve(process.env.PI_AGENT_DATA_DIR ?? path.join(projectRoot, ".pi-agent")),
 		publicDir: path.resolve(process.env.PUBLIC_DIR ?? resolvePublicDir()),
 		agentPort: Number(process.env.PI_AGENT_PORT ?? 7900),

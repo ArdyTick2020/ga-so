@@ -376,11 +376,22 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			if (nextParams !== undefined) {
 				params = nextParams as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming;
 			}
+			const streamAbortController = new AbortController();
+			const forwardAbort = () => streamAbortController.abort(options?.signal?.reason);
+			if (options?.signal) {
+				if (options.signal.aborted) {
+					streamAbortController.abort(options.signal.reason);
+				} else {
+					options.signal.addEventListener("abort", forwardAbort, { once: true });
+				}
+			}
 			const requestOptions = {
-				...(options?.signal ? { signal: options.signal } : {}),
+				signal: streamAbortController.signal,
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
 				maxRetries: 0,
 			};
+			let idleTimer: ReturnType<typeof setInterval> | undefined;
+			try {
 			const { data: openaiStream, response } = await retryProviderRequest(
 				() => client.chat.completions.create(params, requestOptions).withResponse(),
 				{
@@ -391,6 +402,14 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			);
 			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 			stream.push({ type: "start", partial: output });
+
+			const idleTimeoutMs = 90_000;
+			let lastChunkAt = Date.now();
+			idleTimer = setInterval(() => {
+				if (Date.now() - lastChunkAt >= idleTimeoutMs) {
+					streamAbortController.abort(new Error("Stream idle timeout: no data received from upstream provider"));
+				}
+			}, 5_000);
 
 			// Stream state of a tool call, kept off the content block so it never reaches partials: JSON arguments, or
 			// the input of a grammar (custom) tool.
@@ -542,6 +561,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			};
 
 			for await (const chunk of openaiStream) {
+				lastChunkAt = Date.now();
 				await options?.onProviderStreamEvent?.(chunk, model);
 				if (!chunk || typeof chunk !== "object") continue;
 
@@ -693,14 +713,25 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
+			} finally {
+				if (idleTimer) clearInterval(idleTimer);
+				options?.signal?.removeEventListener("abort", forwardAbort);
+			}
 		} catch (error) {
 			for (const block of output.content) {
 				if (block.type === "thinking") {
 					applyStreamedReasoningDetails(block);
 				}
 			}
-			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
-			output.errorMessage = formatProviderError(normalizeProviderError(error));
+			const isUserAbort = Boolean(options?.signal?.aborted);
+			output.stopReason = isUserAbort ? "aborted" : "error";
+			output.errorMessage =
+				!isUserAbort && error === undefined
+					? "Stream idle timeout"
+					: formatProviderError(normalizeProviderError(error));
+			if (!isUserAbort && /aborted/i.test(output.errorMessage)) {
+				output.errorMessage = "Stream idle timeout: no data received from upstream provider";
+			}
 			// Some providers via OpenRouter give additional information in this field.
 			// normalizeProviderError already stringifies the parsed body (error.error)
 			// into errorMessage, so only append the raw metadata when it is not already

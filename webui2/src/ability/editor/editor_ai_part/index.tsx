@@ -5,11 +5,12 @@
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
+import { message, Modal } from 'antd'
 import { SidebarRegistry } from '@/workbench/sidebar'
 import { ensureRightPanelWidth } from '@/workbench/content'
 import { onReferenceToChat, onSelectionToChat } from '../shared/bus'
 import { AiChatPanel } from './templete'
-import { addReference, addSelectionRef, toggleSearch } from './logic'
+import { addReference, addSelectionRef, clearChatHistory, exportChatHistory, toggleSearch } from './logic'
 
 /// 面板 key：与左侧工作区面板共存于顶部区
 export const AI_PANEL_KEY = 'editor-ai'
@@ -53,13 +54,75 @@ export function registerAiPanel(): void {
                 key: 'search',
                 icon: 'Search',
                 title: '搜索对话',
-                onClick: () => toggleSearch(true)
+                onClick: () => toggleSearch()
+            },
+            {
+                key: 'export',
+                icon: 'Download',
+                title: '导出对话记录 (Markdown)',
+                onClick: () => {
+                    void exportChatHistory('md')
+                        .then(ok => {
+                            if (ok) message.success('已导出对话记录（Markdown）')
+                            else message.info('暂无可导出的对话记录')
+                        })
+                        .catch(err => {
+                            message.error(err instanceof Error ? err.message : '导出对话记录失败')
+                        })
+                }
+            },
+            {
+                key: 'clear',
+                icon: 'Trash2',
+                title: '清空对话历史',
+                onClick: () => {
+                    Modal.confirm({
+                        title: '清空全部对话历史？',
+                        content: '将同步清理已保存的会话记录，此操作不可撤销。',
+                        okText: '清空',
+                        okButtonProps: { danger: true },
+                        cancelText: '取消',
+                        onOk: () => clearChatHistory()
+                    })
+                }
             },
             {
                 key: 'close',
                 icon: 'X',
                 title: '关闭',
                 onClick: () => closeAiPanel()
+            }
+        ],
+        more: [
+            {
+                key: 'export-md',
+                icon: 'FileText',
+                label: '导出对话记录 (.md)',
+                onSelect: () => {
+                    void exportChatHistory('md')
+                        .then(ok => {
+                            if (ok) message.success('已导出 Markdown 对话记录')
+                            else message.info('暂无可导出的对话记录')
+                        })
+                        .catch(err => {
+                            message.error(err instanceof Error ? err.message : '导出 Markdown 失败')
+                        })
+                }
+            },
+            {
+                key: 'export-json',
+                icon: 'FileCode2',
+                label: '导出对话记录 (.json)',
+                onSelect: () => {
+                    void exportChatHistory('json')
+                        .then(ok => {
+                            if (ok) message.success('已导出 JSON 对话记录')
+                            else message.info('暂无可导出的对话记录')
+                        })
+                        .catch(err => {
+                            message.error(err instanceof Error ? err.message : '导出 JSON 失败')
+                        })
+                }
             }
         ],
         views: [

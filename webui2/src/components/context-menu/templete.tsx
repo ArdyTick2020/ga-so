@@ -24,7 +24,7 @@ const ITEM_HEIGHT = 30
  * @param props 层级配置
  * @returns 菜单节点；未打开时为 null
  */
-export function ContextMenuHost({ zIndex = 1200 }: ContextMenuHostProps) {
+export function ContextMenuHost({ zIndex = 1600 }: ContextMenuHostProps) {
     /// 逐字段读取建立依赖：readContextMenu 返回响应式代理，直接返回对象不会触发订阅
     const snap = useAutoRef(() => {
         const menu = readContextMenu()
@@ -50,10 +50,12 @@ export function ContextMenuHost({ zIndex = 1200 }: ContextMenuHostProps) {
         }
         window.addEventListener('keydown', onKey, true)
         window.addEventListener('mousedown', onPointer, true)
+        window.addEventListener('resize', hideContextMenu)
         window.addEventListener('blur', hideContextMenu)
         return () => {
             window.removeEventListener('keydown', onKey, true)
             window.removeEventListener('mousedown', onPointer, true)
+            window.removeEventListener('resize', hideContextMenu)
             window.removeEventListener('blur', hideContextMenu)
         }
     }, [snap.open])
@@ -76,7 +78,7 @@ export function ContextMenuHost({ zIndex = 1200 }: ContextMenuHostProps) {
         }
         // 仅在像素位置变化时写状态：items 每次渲染都是新数组，不能进依赖，否则会自激
         setPos(prev => (prev.x === next.x && prev.y === next.y && prev.ready ? prev : next))
-    }, [snap.open, snap.x, snap.y])
+    }, [snap.open, snap.x, snap.y, snap.items.length])
 
     if (!snap.open) return null
 

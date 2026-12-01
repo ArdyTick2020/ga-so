@@ -9,14 +9,14 @@
     /* 无单位缩放：由 main.tsx 按视口比例写入，任何设备只影响视觉尺寸 */
     --wb-scale: 1;
 
-    /* 热区档位 */
-    --wb-control-sm: calc(25.71px * var(--wb-scale));
-    --wb-control: calc(30px * var(--wb-scale));
-    --wb-control-lg: calc(34.29px * var(--wb-scale));
+    /* 热区档位：带最小像素保底，高 DPI 缩放（--wb-scale=0.8）时仍不裁切文字 */
+    --wb-control-sm: max(24px, calc(26px * var(--wb-scale)));
+    --wb-control: max(28px, calc(30px * var(--wb-scale)));
+    --wb-control-lg: max(32px, calc(35px * var(--wb-scale)));
 
     /* 骨架固定尺寸 */
-    --wb-bar-size: calc(42.86px * var(--wb-scale));
-    --wb-tab-height: calc(34.29px * var(--wb-scale));
+    --wb-bar-size: max(40px, calc(43px * var(--wb-scale)));
+    --wb-tab-height: max(32px, calc(35px * var(--wb-scale)));
 
     /* 间距 */
     --wb-space-3xs: calc(2px * var(--wb-scale));

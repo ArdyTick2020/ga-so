@@ -18,9 +18,16 @@ async function main() {
 	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "mini-pi-smoke-"));
 	const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "mini-pi-data-"));
 
-	console.log("[1] 工具层单测（缓存 + 四工具）");
+	console.log("[1] 工具层单测（缓存 + 六工具）");
 	const cache = new ReadCache();
-	const [read, write, edit, bash] = createCodingTools(cwd, cache);
+	const tools = createCodingTools(cwd, cache);
+	const byName = new Map(tools.map((t) => [t.name, t]));
+	const read = byName.get("read")!;
+	const write = byName.get("write")!;
+	const edit = byName.get("edit")!;
+	const ls = byName.get("ls")!;
+	const grep = byName.get("grep")!;
+	const bash = byName.get("bash")!;
 	await write.execute("t1", { path: "a.txt", content: "line1\nline2\nline3\n" });
 	assert(fs.existsSync(path.join(cwd, "a.txt")), "write 创建文件");
 	await read.execute("t2", { path: "a.txt" });
@@ -31,6 +38,10 @@ async function main() {
 	const e: any = await edit.execute("t5", { path: "a.txt", oldText: "line2", newText: "LINE-TWO" });
 	assert(fs.readFileSync(path.join(cwd, "a.txt"), "utf8").includes("LINE-TWO"), "edit 精确替换");
 	assert(cache.size === 0, "edit 失效该文件缓存");
+	const l: any = await ls.execute("t5b", { path: "." });
+	assert(l.content[0].text.includes("a.txt"), "ls 列出目录文件");
+	const g: any = await grep.execute("t5c", { pattern: "LINE-TWO", path: "." });
+	assert(g.content[0].text.includes("a.txt:2:"), "grep 检索出精确文件与行号");
 	const b: any = await bash.execute("t6", { command: "echo hi-from-bash; ls" });
 	assert(b.content[0].text.includes("hi-from-bash") && !b.isError, "bash 执行命令");
 
@@ -63,21 +74,78 @@ async function main() {
 	const mdPath = path.join(cwd, "session.md");
 	runtime.store.exportToFile(messages, mdPath);
 	const md = fs.readFileSync(mdPath, "utf8");
-	assert(md.includes("# 会话导出") && md.includes("助手"), "Markdown 导出含标题与助手内容");
+	assert(md.includes("# 对话历史导出") && md.includes("助手"), "Markdown 导出含标题与助手内容");
 
-	console.log("[4] 上下文压缩（超阈值 → 摘要旧消息，保留最近 N 条）");
+	console.log("[4] 上下文压缩（防漂移锚点 + 多轮滚动摘要 + 读取去重）");
 	const { createCompactionTransform, estimateTokens } = await import("../src/compaction.ts");
 	const longMessages: any[] = [];
 	for (let i = 0; i < 12; i++) {
-		longMessages.push({ role: "user", content: [{ type: "text", text: `第 ${i} 轮讨论方案 ${i}，路径 src/module-${i}.ts。`.repeat(6) }], timestamp: Date.now() });
-		longMessages.push({ role: "assistant", content: [{ type: "text", text: `记录第 ${i} 轮结论：module-${i}，npm run build。`.repeat(4) }], timestamp: Date.now() });
+		longMessages.push({ role: "user", content: [{ type: "text", text: `第 ${i} 轮讨论方案 ${i}，路径 src/module-${i}.ts。`.repeat(6) }], timestamp: Date.now() + i * 2 });
+		longMessages.push({ role: "assistant", content: [{ type: "text", text: `记录第 ${i} 轮结论：module-${i}，npm run build。`.repeat(4) }], timestamp: Date.now() + i * 2 + 1 });
 	}
 	assert(estimateTokens(longMessages) > 0, "token 估算有效");
-	const mockStreamFn = (() => ({ result: async () => ({ role: "assistant", content: [{ type: "text", text: "摘要：保留 module-N 路径与 build 命令。" }] }) })) as any;
+	let summaryCalls = 0;
+	const mockStreamFn = (() => {
+		summaryCalls += 1;
+		return { result: async () => ({ role: "assistant", content: [{ type: "text", text: `摘要v${summaryCalls}：保留 module-N 路径与 build 命令。` }] }) };
+	}) as any;
 	const transform = createCompactionTransform({ model: { contextWindow: 200 } as any, streamFn: mockStreamFn, contextWindow: 200 }, { retainRecent: 4 });
 	const compacted = await transform(longMessages);
 	assert(compacted.length === 1 + 4, `压缩后 = 摘要 1 + 最近 4（实际 ${compacted.length}）`);
-	assert(compacted[0].content[0].text.includes("[上下文压缩]"), "头部为摘要消息");
+	assert((compacted[0] as any).content[0].text.includes("[上下文压缩]") && (compacted[0] as any).content[0].text.includes("初始核心目标"), "头部包含压缩锚点与初始核心目标");
+
+	// 多轮继续追加后再次压缩：摘要必须继续保留并增量更新，绝不丢失
+	const moreMessages = [
+		...longMessages,
+		{ role: "user", content: [{ type: "text", text: "第 12 轮新增需求：保持原有模块结构。".repeat(4) }], timestamp: Date.now() + 100 },
+		{ role: "assistant", content: [{ type: "text", text: "第 12 轮回复确认。".repeat(4) }], timestamp: Date.now() + 101 },
+	];
+	const compacted2 = await transform(moreMessages);
+	assert((compacted2[0] as any).content[0].text.includes("[上下文压缩]") && (compacted2[0] as any).content[0].text.includes("摘要v2"), "多轮后滚动摘要持续保留并增量更新");
+
+	// 大窗口单轮多工具爆窗演练：必须锁定当前 user 目标，绝不出现孤立 toolResult
+	const bigTurn: any[] = [
+		{ role: "user", content: [{ type: "text", text: "初始任务：重构 auth 登录流程并保留错误码兼容。" }], timestamp: 1000 },
+		{ role: "assistant", content: [{ type: "text", text: "好的，先看入口。" }], timestamp: 1001 },
+		{ role: "user", content: [{ type: "text", text: "请修复 login.ts 的 token 过期校验 bug" }], timestamp: 1002 },
+	];
+	for (let k = 0; k < 10; k++) {
+		bigTurn.push({
+			role: "assistant",
+			content: [{ type: "toolCall", id: `c${k}`, name: "read", arguments: { path: `src/f${k}.ts` } }],
+			timestamp: 1010 + k * 2,
+		});
+		bigTurn.push({
+			role: "toolResult",
+			toolCallId: `c${k}`,
+			toolName: "read",
+			content: [{ type: "text", text: `line ${k} `.repeat(320) }],
+			timestamp: 1011 + k * 2,
+		});
+	}
+	const bigTransform = createCompactionTransform({
+		model: { contextWindow: 6000 } as any,
+		streamFn: mockStreamFn,
+		contextWindow: 6000,
+	});
+	const bigCompacted = await bigTransform(bigTurn);
+	assert(
+		bigCompacted.some((m: any) => m.role === "user" && JSON.stringify(m.content).includes("token 过期校验 bug")),
+		"单轮重度工具调用压缩后依然保留当前活跃 user 目标",
+	);
+	assert(
+		bigCompacted.every((m: any, i: number) => m.role !== "toolResult" || (i > 0 && bigCompacted[i - 1].role !== "user")),
+		"压缩后不存在失去前置 assistant 的孤立 toolResult",
+	);
+
+	// 活跃上下文重复读取去重校验
+	const dedupRead = createCodingTools(cwd, cache).find((t) => t.name === "read")!;
+	const dedupTool = (await import("../src/tools/read.ts")).createReadTool(cwd, cache, { dedupInContext: true });
+	assert(Boolean(dedupRead), "基础 read 工具存在");
+	const d1: any = await dedupTool.execute("d1", { path: "a.txt" });
+	const d2: any = await dedupTool.execute("d2", { path: "a.txt" });
+	assert(d1.content[0].text.includes("LINE-TWO"), "首次读取返回全文");
+	assert(d2.details?.deduplicated === true && d2.content[0].text.includes("去重提示"), "同上下文重复读取未改文件被去重拦截");
 
 	console.log("[5] 重试策略判定");
 	assert(isRetryableError(new Error("429 Too Many Requests")), "429 可重试");
@@ -103,11 +171,11 @@ async function main() {
 	console.log("[7] 多模式工具过滤");
 	const all = createCodingTools(cwd);
 	const planTools = filterToolsByMode(all, "plan");
-	assert(planTools.length === 1 && planTools[0].name === "read", "plan 模式只保留 read");
+	assert(planTools.length === 3 && planTools.some((t) => t.name === "ls") && planTools.some((t) => t.name === "grep"), "plan 模式保留 read / ls / grep");
 	const reviewTools = filterToolsByMode(all, "review");
-	assert(reviewTools.length === 1, "review 模式只读");
+	assert(reviewTools.length === 3, "review 模式只读三工具齐全");
 	const defaultTools = filterToolsByMode(all, "default");
-	assert(defaultTools.length === 4, "default 模式四工具齐全");
+	assert(defaultTools.length === 6, "default 模式六工具齐全");
 
 	console.log("\n✅ 冒烟测试通过");
 	console.log("产物目录:", cwd, "数据目录:", dataDir);

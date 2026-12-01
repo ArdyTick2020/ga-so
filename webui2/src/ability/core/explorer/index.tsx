@@ -1,11 +1,11 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description 资源管理器装配：路径 / 历史 / 搜索状态与弹窗宿主
+ * @description 资源管理器装配：路径 / 历史 / 搜索 / 懒加载 / 分片渲染与弹窗宿主
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Modal } from 'antd'
 import { useAutoRef } from '@/workbench/useAutoRef'
 import {
@@ -26,6 +26,7 @@ import type {
     ExplorerProps,
     ExplorerProxyData,
     ExplorerScope,
+    ExplorerUploadState,
     ExplorerView
 } from './declare'
 import './style.css'
@@ -51,12 +52,24 @@ const SCOPE_HINT: Record<ExplorerScope, string> = {
     file: '仅显示文件'
 }
 
+/// 大目录首屏渲染上限：滚动到底自动增量追加，防止上万条目一次创建 DOM 卡顿
+const RENDER_CHUNK = 200
+
 /**
- * 资源管理器：Windows 式导航树 + 图标视图，单击选中、双击打开
+ * 资源管理器：Windows 式导航树 + 图标视图，支持按需懒加载与大目录分片渲染
  * @param props 根节点、显示范围与选中 / 打开回调
  * @returns 资源管理器节点
  */
-export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNavigate }: ExplorerProps = {}) {
+export function Explorer({
+    roots = [],
+    scope = 'all',
+    onSelect,
+    onOpen,
+    onNavigate,
+    onContextMenu,
+    onLoadChildren,
+    onUploadFiles
+}: ExplorerProps = {}) {
     /// 根目录 key：作为初始路径与历史起点
     const rootKey = roots[0]?.key ?? ''
 
@@ -71,8 +84,45 @@ export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNaviga
     const [selectedKey, setSelectedKey] = useState('')
     const [query, setQuery] = useState('')
     const [view, setView] = useState<ExplorerView>('grid')
+    const [loadingKey, setLoadingKey] = useState('')
+    const [displayLimit, setDisplayLimit] = useState(RENDER_CHUNK)
+    const [uploadState, setUploadState] = useState<ExplorerUploadState | null>(null)
+    const uploadTimerRef = useRef<number | null>(null)
 
-    /// 根目录由请求异步返回：到达后把失效的路径拉回根并展开前两层
+    useEffect(() => () => {
+        if (uploadTimerRef.current !== null) window.clearTimeout(uploadTimerRef.current)
+    }, [])
+
+    const handleUploadFiles = useCallback((files: File[]) => {
+        if (!onUploadFiles || !files.length) return
+        if (uploadTimerRef.current !== null) {
+            window.clearTimeout(uploadTimerRef.current)
+            uploadTimerRef.current = null
+        }
+        const targetDir = path || rootKey
+        void onUploadFiles(targetDir, files, next => {
+            setUploadState(next)
+        }).finally(() => {
+            // 兜底保证绝不残留 active=true 状态
+            setUploadState(prev => (prev?.active ? { ...prev, active: false, phase: prev.phase === 'extracting' ? 'done' : prev.phase } : prev))
+            uploadTimerRef.current = window.setTimeout(() => {
+                setUploadState(prev => (prev && !prev.active && prev.phase === 'done' ? null : prev))
+                uploadTimerRef.current = null
+            }, 3200)
+        })
+    }, [onUploadFiles, path, rootKey])
+
+    const ensureLoaded = useCallback((key: string): void => {
+        if (!key || !onLoadChildren) return
+        const target = findNode(roots, key)
+        if (!target || target.kind !== 'folder' || target.loaded !== false) return
+        setLoadingKey(key)
+        void Promise.resolve(onLoadChildren(key)).finally(() => {
+            setLoadingKey(prev => (prev === key ? '' : prev))
+        })
+    }, [roots, onLoadChildren])
+
+    /// 根目录由请求异步返回：到达后把失效的路径拉回根并展开首层
     useEffect(() => {
         if (!roots.length || pathOf(roots, path).length) return
         const nextRoot = roots[0].key
@@ -82,6 +132,11 @@ export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNaviga
         setSelectedKey('')
         setExpanded(defaultExpanded(roots))
     }, [roots, path])
+
+    /// 切换目录或过滤条件时重置分片上限，避免首屏挂载过量 DOM
+    useEffect(() => {
+        setDisplayLimit(RENDER_CHUNK)
+    }, [path, query, scope])
 
     const crumbs = useMemo(() => pathOf(roots, path), [roots, path])
 
@@ -96,21 +151,30 @@ export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNaviga
         return sortItems(filterByQuery(visible, query))
     }, [roots, path, scope, query])
 
-    const items = useMemo(
-        () => nodes.map(node => ({ node, selected: node.key === selectedKey })),
-        [nodes, selectedKey]
+    const visibleNodes = useMemo(
+        () => (nodes.length > displayLimit ? nodes.slice(0, displayLimit) : nodes),
+        [nodes, displayLimit]
     )
+
+    const items = useMemo(
+        () => visibleNodes.map(node => ({ node, selected: node.key === selectedKey })),
+        [visibleNodes, selectedKey]
+    )
+
+    const currentNode = useMemo(() => findNode(roots, path), [roots, path])
+    const loading = Boolean(loadingKey && loadingKey === path) || currentNode?.loaded === false
 
     const canBack = cursor > 0
     const canForward = cursor < history.length - 1
     const canUp = crumbs.length > 1
 
     /**
-     * 进入目录：展开目标的全部祖先，写历史并清空选中 / 搜索
+     * 进入目录：展开目标的全部祖先，按需懒加载子节点，写历史并清空选中 / 搜索
      * @param key 目标目录 key
      */
     const navigate = (key: string): void => {
         if (key === path) return
+        ensureLoaded(key)
         const trail = pathOf(roots, key)
         if (trail.length) {
             setExpanded(previous => {
@@ -135,10 +199,12 @@ export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNaviga
     const goBack = (): void => {
         if (!canBack) return
         const nextIndex = cursor - 1
+        const nextKey = history[nextIndex]
+        ensureLoaded(nextKey)
         setCursor(nextIndex)
-        setPath(history[nextIndex])
+        setPath(nextKey)
         setSelectedKey('')
-        const target = findNode(roots, history[nextIndex])
+        const target = findNode(roots, nextKey)
         if (target) onNavigate?.(target)
     }
 
@@ -146,10 +212,12 @@ export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNaviga
     const goForward = (): void => {
         if (!canForward) return
         const nextIndex = cursor + 1
+        const nextKey = history[nextIndex]
+        ensureLoaded(nextKey)
         setCursor(nextIndex)
-        setPath(history[nextIndex])
+        setPath(nextKey)
         setSelectedKey('')
-        const target = findNode(roots, history[nextIndex])
+        const target = findNode(roots, nextKey)
         if (target) onNavigate?.(target)
     }
 
@@ -160,17 +228,21 @@ export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNaviga
     }
 
     /**
-     * 导航栏展开 / 收起：只影响树，不改变当前路径
+     * 导航栏展开 / 收起：展开未加载目录时同步懒加载子目录
      * @param node 被操作的目录
      */
     const toggleNav = (node: ExplorerFacade.Node): void => {
         if (node.kind !== 'folder') return
+        const expanding = !expanded.has(node.key)
         setExpanded(previous => {
             const next = new Set(previous)
             if (next.has(node.key)) next.delete(node.key)
             else next.add(node.key)
             return next
         })
+        if (expanding && node.loaded === false) {
+            ensureLoaded(node.key)
+        }
     }
 
     /**
@@ -194,14 +266,26 @@ export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNaviga
         onOpen?.(node)
     }
 
+    const openContextMenu = onContextMenu
+        ? (node: ExplorerFacade.Node | null, x: number, y: number) => {
+            if (node) selectItem(node)
+            const currentDir = findNode(roots, path) ?? roots[0] ?? null
+            onContextMenu({ node, currentDir, x, y, navigate })
+        }
+        : undefined
+
     const proxyData: ExplorerProxyData = {
         view,
         crumbs,
         navRows,
         items,
+        totalCount: nodes.length,
+        hasMore: nodes.length > visibleNodes.length,
+        loading,
+        loadMore: () => setDisplayLimit(prev => prev + RENDER_CHUNK),
         query,
         hint: SCOPE_HINT[scope],
-        emptyText: query.trim() ? '没有匹配项' : EMPTY_TEXT[scope],
+        emptyText: loading ? '正在加载目录…' : query.trim() ? '没有匹配项' : EMPTY_TEXT[scope],
         canBack,
         canForward,
         canUp,
@@ -213,7 +297,12 @@ export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNaviga
         navigate,
         toggleNav,
         selectItem,
-        openItem
+        openItem,
+        openContextMenu,
+        canUpload: Boolean(onUploadFiles),
+        uploadState,
+        uploadFiles: handleUploadFiles,
+        dismissUpload: () => setUploadState(null)
     }
 
     return <ExplorerTemplete proxyData={proxyData} />
@@ -224,7 +313,7 @@ export function Explorer({ roots = [], scope = 'all', onSelect, onOpen, onNaviga
  * @param props 确认回调：取消不触发
  * @returns antd Modal 节点
  */
-export function ExplorerDialog({ roots = [], onConfirm }: ExplorerDialogProps = {}) {
+export function ExplorerDialog({ roots = [], onConfirm, onContextMenu, onLoadChildren, onUploadFiles }: ExplorerDialogProps = {}) {
     const open = useAutoRef(() => explorerFacade.isOpen())
     const scope = useAutoRef(() => explorerFacade.scope())
     /// 本次弹窗内最后一次选中 / 进入的节点：只有点「确定」才生效
@@ -273,9 +362,17 @@ export function ExplorerDialog({ roots = [], onConfirm }: ExplorerDialogProps = 
                     onSelect={node => {
                         picked.current = node
                     }}
+                    onOpen={node => {
+                        if (scope === 'folder') return
+                        explorerFacade.close()
+                        onConfirm?.(node, 'file')
+                    }}
                     onNavigate={node => {
                         picked.current = node
                     }}
+                    onContextMenu={onContextMenu}
+                    onLoadChildren={onLoadChildren}
+                    onUploadFiles={onUploadFiles}
                 />
             </div>
         </Modal>
@@ -284,6 +381,7 @@ export function ExplorerDialog({ roots = [], onConfirm }: ExplorerDialogProps = 
 
 export type {
     ExplorerApi,
+    ExplorerContextEvent,
     ExplorerDialogProps,
     ExplorerFacade,
     ExplorerItem,
@@ -291,6 +389,7 @@ export type {
     ExplorerProps,
     ExplorerProxyData,
     ExplorerScope,
+    ExplorerUploadState,
     ExplorerView
 } from './declare'
 export { explorerFacade, findNode } from './logic'

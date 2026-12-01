@@ -15,7 +15,7 @@
     background: color-mix(in srgb, var(--wb-color-focus) 8%, var(--wb-page-bg));
     border-bottom: var(--wb-border-width) solid var(--wb-border-color);
     flex-wrap: wrap;
-    font-size: calc(12px * var(--wb-scale));
+    font-size: var(--wb-font-size-sm);
     color: var(--wb-text-color);
 }
 
@@ -71,13 +71,56 @@
     border-radius: calc(999px * var(--wb-scale));
     background: var(--wb-panel-bg, var(--wb-page-bg));
     color: var(--wb-text-color);
-    font-size: calc(11px * var(--wb-scale));
+    font-size: var(--wb-font-size-xs);
     cursor: pointer;
 }
 
-.editor-review__file:hover {
+.editor-review__file:hover,
+.editor-review__file--active {
     border-color: var(--wb-color-focus);
     color: var(--wb-color-focus);
+}
+
+.editor-review__file--active {
+    background: color-mix(in srgb, var(--wb-color-focus) 12%, var(--wb-panel-bg, var(--wb-page-bg)));
+}
+
+.editor-review__nav {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: calc(2px * var(--wb-scale));
+    padding: calc(1px * var(--wb-scale)) calc(4px * var(--wb-scale));
+    border: var(--wb-border-width) solid var(--wb-border-color);
+    border-radius: calc(4px * var(--wb-scale));
+    background: var(--wb-panel-bg, var(--wb-page-bg));
+}
+
+.editor-review__nav-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: max(22px, calc(22px * var(--wb-scale)));
+    height: max(22px, calc(22px * var(--wb-scale)));
+    padding: 0;
+    border: none;
+    border-radius: calc(3px * var(--wb-scale));
+    background: transparent;
+    color: var(--wb-text-color);
+    cursor: pointer;
+}
+
+.editor-review__nav-btn:hover {
+    background: var(--wb-hover-bg);
+    color: var(--wb-color-focus);
+}
+
+.editor-review__nav-count {
+    padding: 0 calc(4px * var(--wb-scale));
+    font-size: var(--wb-font-size-xs);
+    font-variant-numeric: tabular-nums;
+    color: var(--wb-text-color-secondary);
+    white-space: nowrap;
 }
 
 .editor-review__file-name {
@@ -96,13 +139,13 @@
 
 .editor-review__btn {
     flex: none;
-    height: calc(24px * var(--wb-scale));
+    min-height: max(25px, calc(25px * var(--wb-scale)));
     padding: 0 calc(10px * var(--wb-scale));
     border: var(--wb-border-width) solid var(--wb-border-color);
     border-radius: calc(4px * var(--wb-scale));
     background: transparent;
     color: var(--wb-text-color);
-    font-size: calc(12px * var(--wb-scale));
+    font-size: var(--wb-font-size-sm);
     white-space: nowrap;
     cursor: pointer;
 }

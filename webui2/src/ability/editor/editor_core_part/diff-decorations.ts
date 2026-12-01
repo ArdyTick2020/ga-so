@@ -1,7 +1,7 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-25
- * @description 编辑器内联 diff：新增行整行标绿、删除行以红色块补在锚点下方，行号槽显示 +/-
+ * @description 编辑器内联 diff：新增行标绿、删除行以红色块补在锚点旁，行内微调仅高亮变化片段，行号槽显示 +/-
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
@@ -9,12 +9,27 @@ import { RangeSet, StateEffect, StateField } from '@codemirror/state'
 import type { EditorState, Range } from '@codemirror/state'
 import { Decoration, EditorView, GutterMarker, WidgetType, gutter } from '@codemirror/view'
 import type { DecorationSet } from '@codemirror/view'
-import { diffRaw } from '../shared/diff'
+import { diffInlineTokens, diffRaw } from '../shared/diff'
+import type { InlineSpan } from '../shared/diff'
 
-/// 内联 diff 数据：新增行号集合与「删除行锚点 → 被删文本」
+/// 新增行高亮描述：整行新增或行内局部新增片段
+export interface AddedLineMark {
+    lineNo: number
+    partial: boolean
+    changedSpans: InlineSpan[]
+}
+
+/// 删除行块中的单行描述：整行删除或行内局部删除片段
+export interface DeletedLineMark {
+    text: string
+    partial: boolean
+    spans: InlineSpan[]
+}
+
+/// 内联 diff 数据：新增行明细与「删除行锚点 → 被删行明细」
 export interface DiffMark {
-    addedLines: number[]
-    deletedAfter: Map<number, string[]>
+    addedLines: AddedLineMark[]
+    deletedAfter: Map<number, DeletedLineMark[]>
     added: number
     removed: number
 }
@@ -32,7 +47,7 @@ class AddSign extends GutterMarker {
     }
 }
 
-/// 行号槽标记：删除行（挂在锚点行上）
+/// 行号槽标记：删除行 -
 class DelSign extends GutterMarker {
     toDOM(): Node {
         const el = document.createElement('span')
@@ -45,28 +60,45 @@ class DelSign extends GutterMarker {
 const ADD_SIGN = new AddSign()
 const DEL_SIGN = new DelSign()
 
-/// 删除行块：整行红底红字，行首带减号
+function sameDeletedLine(a: DeletedLineMark, b: DeletedLineMark): boolean {
+    if (a.text !== b.text || a.partial !== b.partial || a.spans.length !== b.spans.length) return false
+    return a.spans.every((s, idx) => {
+        const o = b.spans[idx]
+        return s.from === o.from && s.to === o.to && s.changed === o.changed
+    })
+}
+
+/// 删除行块：整行删除标红底红字；局部修改仅把被删改的词元标红，保持其余可读
 class DeletedBlock extends WidgetType {
-    constructor(readonly lines: string[]) {
+    constructor(readonly lines: DeletedLineMark[]) {
         super()
     }
 
     eq(other: DeletedBlock): boolean {
-        return other.lines.length === this.lines.length && other.lines.every((line, index) => line === this.lines[index])
+        return other.lines.length === this.lines.length && other.lines.every((line, index) => sameDeletedLine(line, this.lines[index]))
     }
 
     toDOM(): HTMLElement {
         const wrap = document.createElement('div')
         wrap.className = 'cm-diff-del-block'
-        this.lines.forEach(line => {
+        this.lines.forEach(item => {
             const row = document.createElement('div')
-            row.className = 'cm-diff-del-line'
+            row.className = item.partial ? 'cm-diff-del-line cm-diff-del-line--partial' : 'cm-diff-del-line'
             const sign = document.createElement('span')
             sign.className = 'cm-diff-del-sign'
             sign.textContent = '-'
             const text = document.createElement('span')
-            text.className = 'cm-diff-del-text'
-            text.textContent = line || ' '
+            text.className = item.partial ? 'cm-diff-del-text cm-diff-del-text--partial' : 'cm-diff-del-text'
+            if (item.partial && item.spans.length) {
+                item.spans.forEach(span => {
+                    const seg = document.createElement('span')
+                    seg.textContent = item.text.slice(span.from, span.to)
+                    if (span.changed) seg.className = 'cm-diff-del-inline'
+                    text.append(seg)
+                })
+            } else {
+                text.textContent = item.text || ' '
+            }
             row.append(sign, text)
             wrap.append(row)
         })
@@ -98,9 +130,9 @@ const EMPTY: DiffState = {
 }
 
 /**
- * 根据 diff 结果生成字段值：新增行整行装饰，删除行以块组件插在锚点后
+ * 根据 diff 结果生成字段值：整行新增标绿、行内微调仅标改动的 token，删除行以块组件插在锚点旁
  * @param mark 内联 diff 数据
- * @param view 挂载中的视图（用于定位行）
+ * @param state 编辑器状态
  * @returns 字段值
  */
 function buildState(mark: DiffMark | null, state: EditorState): DiffState {
@@ -109,12 +141,25 @@ function buildState(mark: DiffMark | null, state: EditorState): DiffState {
     const lines = doc.lines
     const decorations: Array<Range<Decoration>> = []
     const markers: Array<Range<GutterMarker>> = []
-    const addClass = Decoration.line({ class: 'cm-diff-add' })
+    const addFullClass = Decoration.line({ class: 'cm-diff-add' })
+    const addPartialClass = Decoration.line({ class: 'cm-diff-add-partial' })
+    const addInlineMark = Decoration.mark({ class: 'cm-diff-add-inline' })
+    const addLineSet = new Set<number>()
 
-    for (const lineNo of mark.addedLines) {
-        if (lineNo < 1 || lineNo > lines) continue
-        const line = doc.line(lineNo)
-        decorations.push(addClass.range(line.from))
+    for (const item of mark.addedLines) {
+        if (item.lineNo < 1 || item.lineNo > lines) continue
+        addLineSet.add(item.lineNo)
+        const line = doc.line(item.lineNo)
+        if (item.partial && item.changedSpans.length) {
+            decorations.push(addPartialClass.range(line.from))
+            for (const span of item.changedSpans) {
+                const from = line.from + span.from
+                const to = Math.min(line.to, line.from + span.to)
+                if (from < to) decorations.push(addInlineMark.range(from, to))
+            }
+        } else {
+            decorations.push(addFullClass.range(line.from))
+        }
         markers.push(ADD_SIGN.range(line.from))
     }
 
@@ -128,12 +173,18 @@ function buildState(mark: DiffMark | null, state: EditorState): DiffState {
         })
         if (anchor <= 0) {
             decorations.push(widget.range(0))
+            // 若第 1 行本身没有新增标记，也在第 1 行旁挂一个 '-' 提示（删除块自身由 widgetMarker 显示 '-'）
+            if (lines >= 1 && !addLineSet.has(1)) {
+                markers.push(DEL_SIGN.range(doc.line(1).from))
+            }
             continue
         }
         if (anchor > lines) continue
         decorations.push(widget.range(doc.line(anchor).to))
-        // 删除标记落在锚点行：行号槽同时出现减号
-        markers.push(DEL_SIGN.range(doc.line(anchor).from))
+        // 纯删除块且锚点行不是新增行时在锚点行也标 '-'；若锚点行自身是新增行，保留它的 '+'，删除块靠 widgetMarker 显 '-'
+        if (!addLineSet.has(anchor)) {
+            markers.push(DEL_SIGN.range(doc.line(anchor).from))
+        }
     }
 
     return {
@@ -162,27 +213,29 @@ const diffField = StateField.define<DiffState>({
     provide: field => EditorView.decorations.from(field, value => value.decorations)
 })
 
-/// 行号槽：宽度固定，避免出现 +/- 时正文左右跳动
+/// 行号槽：宽度固定，准确按当前行（line.from）与删除块组件（DeletedBlock）渲染 +/- 标记
 const diffGutter = gutter({
     class: 'cm-diff-gutter',
-    lineMarker: view => {
+    lineMarker: (view, line) => {
         const state = view.state.field(diffField, false)
         if (!state || !state.markers.size) return null
-        const line = view.state.doc.lineAt(view.state.selection.main.head)
         let hit: GutterMarker | null = null
         state.markers.between(line.from, line.from, (_from, _to, marker) => {
             hit = marker
             return false
         })
         return hit
-    }
+    },
+    widgetMarker: (_view, widget) => (widget instanceof DeletedBlock ? DEL_SIGN : null),
+    lineMarkerChange: update =>
+        update.state.field(diffField, false) !== update.startState.field(diffField, false)
 })
 
 /// 内联 diff 扩展：字段 + 行号槽
 export const inlineDiffExtension = [diffField, diffGutter]
 
 /**
- * 生成设置内联 diff 的效果
+ * 生成设置内联 diff 的效果：相邻「删除块 + 新增块」配对计算行内 token 级差异
  * @param before 原文
  * @param after 新文
  * @returns 可 dispatch 的效果；无差异时返回清除效果
@@ -191,24 +244,64 @@ export function diffMarkEffect(before: string, after: string): StateEffect<DiffM
     const { rows, added, removed } = diffRaw(before, after)
     if (!added && !removed) return setDiffMark.of(null)
 
-    const addedLines: number[] = []
-    const deletedAfter = new Map<number, string[]>()
+    const addedLines: AddedLineMark[] = []
+    const deletedAfter = new Map<number, DeletedLineMark[]>()
     let newLineNo = 0
+    let idx = 0
 
-    for (const row of rows) {
-        if (row.kind === 'equal') {
+    while (idx < rows.length) {
+        if (rows[idx].kind === 'equal') {
             newLineNo += 1
+            idx += 1
             continue
         }
-        if (row.kind === 'add') {
-            newLineNo += 1
-            addedLines.push(newLineNo)
-            continue
+
+        const anchor = newLineNo
+        const dels: string[] = []
+        const adds: string[] = []
+        while (idx < rows.length && rows[idx].kind === 'del') {
+            dels.push(rows[idx].text)
+            idx += 1
         }
-        // 删除行没有新行号，挂到上一行（newLineNo）之后
-        const list = deletedAfter.get(newLineNo) ?? []
-        list.push(row.text)
-        deletedAfter.set(newLineNo, list)
+        while (idx < rows.length && rows[idx].kind === 'add') {
+            adds.push(rows[idx].text)
+            idx += 1
+        }
+
+        const pairCount = Math.min(dels.length, adds.length)
+        const delMarks: DeletedLineMark[] = []
+
+        for (let k = 0; k < dels.length; k += 1) {
+            if (k < pairCount) {
+                const inline = diffInlineTokens(dels[k], adds[k])
+                delMarks.push({
+                    text: dels[k],
+                    partial: inline.partial,
+                    spans: inline.oldSpans
+                })
+            } else {
+                delMarks.push({ text: dels[k], partial: false, spans: [] })
+            }
+        }
+
+        if (delMarks.length) {
+            const existing = deletedAfter.get(anchor) ?? []
+            deletedAfter.set(anchor, [...existing, ...delMarks])
+        }
+
+        for (let k = 0; k < adds.length; k += 1) {
+            newLineNo += 1
+            if (k < pairCount) {
+                const inline = diffInlineTokens(dels[k], adds[k])
+                addedLines.push({
+                    lineNo: newLineNo,
+                    partial: inline.partial,
+                    changedSpans: inline.newSpans.filter(span => span.changed)
+                })
+            } else {
+                addedLines.push({ lineNo: newLineNo, partial: false, changedSpans: [] })
+            }
+        }
     }
 
     return setDiffMark.of({ addedLines, deletedAfter, added, removed })

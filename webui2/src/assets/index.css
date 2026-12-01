@@ -207,7 +207,7 @@
 .wb-popup-layer {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: 1500;
   pointer-events: none;
 }
 
@@ -221,19 +221,19 @@
    新增组件直接用 --font-size-*，不要再写死像素值。
    ============================================================ */
 :root {
-  /* 以 15px 为标尺，整体缩放在 14–16px 之间收敛，其余层级由 base 推导 */
-  --font-size-base: clamp(14px, calc(15px * var(--wb-scale, 1)), 16px);
-  --font-size-sm: calc(var(--font-size-base) - 1px);
-  --font-size-xs: calc(var(--font-size-base) - 2px);
-  --font-size-xxs: calc(var(--font-size-base) - 3px);
-  --font-size-lg: calc(var(--font-size-base) + 2px);
-  --font-size-xl: calc(var(--font-size-base) + 4px);
-  --font-size-2xl: calc(var(--font-size-base) + 6px);
+  /* 以 14.5px 为基准按 --wb-scale 同步缩放（13px ~ 17px），确保在 100%/125%/150% DPI 与窄屏下字体与控件比例一致不溢出 */
+  --font-size-base: clamp(13px, calc(14.5px * var(--wb-scale, 1)), 17px);
+  --font-size-sm: clamp(12px, calc(13px * var(--wb-scale, 1)), 15.5px);
+  --font-size-xs: clamp(11.5px, calc(12px * var(--wb-scale, 1)), 14px);
+  --font-size-xxs: clamp(11px, calc(11.5px * var(--wb-scale, 1)), 13px);
+  --font-size-lg: clamp(15px, calc(16.5px * var(--wb-scale, 1)), 19px);
+  --font-size-xl: clamp(17px, calc(18.5px * var(--wb-scale, 1)), 21px);
+  --font-size-2xl: clamp(19px, calc(20.5px * var(--wb-scale, 1)), 23px);
 
-  /* 图标尺寸：由字号层级推导，视觉上只比同级文字小一点点，不再写死像素 */
-  --icon-size-sm: calc(var(--font-size-base) - 2px);
-  --icon-size: calc(var(--font-size-base) + 1px);
-  --icon-size-lg: calc(var(--font-size-base) + 3px);
+  /* 图标尺寸：随字号层级同步缩放 */
+  --icon-size-sm: clamp(12px, calc(13px * var(--wb-scale, 1)), 16px);
+  --icon-size: clamp(14px, calc(15.5px * var(--wb-scale, 1)), 19px);
+  --icon-size-lg: clamp(16px, calc(18px * var(--wb-scale, 1)), 21px);
 }
 
 /* antd 字号 token，覆盖后弹层 / 表单 / 表格等全部落在同一套层级上 */

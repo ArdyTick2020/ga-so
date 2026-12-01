@@ -1,7 +1,7 @@
 /**--------------------------------------------
  * @author lyf
  * @since 2026-11-22
- * @description 编辑器草稿状态：内存草稿、请求读写与外观扩展
+ * @description 编辑器草稿状态：内存草稿、请求读写、外盘热同步、行范围高亮跳转与外观扩展
  * @copyright (c) 2026 ArdyStudio 保留所有设计权利
  *---------------------------------------------*/
 
@@ -9,14 +9,16 @@ import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
 import { css } from '@codemirror/lang-css'
 import { html } from '@codemirror/lang-html'
-import { EditorState } from '@codemirror/state'
+import { EditorSelection, EditorState, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import type { Extension } from '@codemirror/state'
-import { EditorView } from '@codemirror/view'
+import { Decoration, EditorView } from '@codemirror/view'
+import type { DecorationSet } from '@codemirror/view'
 import { indentUnit } from '@codemirror/language'
 import { onRef } from '@/utils'
 import { ContentRegistry } from '@/workbench/content'
 import { readSettings } from '@/store'
-import { readFileContent, writeFileContent } from '../request'
+import { extractDiffHunks } from '../shared/diff'
+import { onWorkspaceChanged, readFileContent, writeFileContent } from '../request'
 import type { EditorDraft } from './declare'
 
 /// 未保存草稿：页签切走再切回来内容不丢
@@ -31,11 +33,93 @@ const AUTO_SAVE_DELAY = 500
 /// 自动保存定时器：按文档 key 分开，切换文件时互不影响
 const saveTimers = new Map<string, number>()
 
+/// 取消暂存回滚原文时屏蔽一次 autoSave，避免触发 PUT 与删除新建文件竞态
+const suppressAutoSave = new Set<string>()
+
+/// 正在写盘的文档：避免自己触发的 WS 变更事件反过来刷新视图光标
+const selfSavingKeys = new Set<string>()
+
 /// 已挂载的编辑器视图：只有激活文档会挂载，应用 AI 改动时若视图在则直接替换
 const views = new Map<string, EditorView>()
 
 /// 当前激活文档的元信息：AI 面板据此带上文件上下文
 let activeDoc: { key: string; name: string; ext: string } | null = null
+
+/// 待执行的行范围跳转：视图尚未挂载时先缓存，挂载后立即滚动并高亮
+const pendingReveals = new Map<string, { startLine: number; endLine: number }>()
+const revealTimers = new Map<string, number>()
+
+/// 行范围跳转高亮效果与状态字段
+export const setLineRevealEffect = StateEffect.define<{ fromLine: number; toLine: number } | null>()
+
+const jumpLineMark = Decoration.line({ attributes: { class: 'cm-jump-highlight' } })
+
+export const lineRevealExtension: Extension = StateField.define<DecorationSet>({
+    create() {
+        return Decoration.none
+    },
+    update(value, tr) {
+        if (tr.docChanged) value = Decoration.none
+        else value = value.map(tr.changes)
+        for (const effect of tr.effects) {
+            if (!effect.is(setLineRevealEffect)) continue
+            if (!effect.value) return Decoration.none
+            const builder = new RangeSetBuilder<Decoration>()
+            const fromLine = Math.max(1, Math.min(tr.state.doc.lines, effect.value.fromLine))
+            const toLine = Math.max(fromLine, Math.min(tr.state.doc.lines, effect.value.toLine))
+            for (let ln = fromLine; ln <= toLine; ln += 1) {
+                const lineInfo = tr.state.doc.line(ln)
+                builder.add(lineInfo.from, lineInfo.from, jumpLineMark)
+            }
+            return builder.finish()
+        }
+        return value
+    },
+    provide: field => EditorView.decorations.from(field)
+})
+
+let diskSyncWired = false
+
+/**
+ * 初始化外部磁盘变更监听：未脏且无待确认暂存的已打开文件自动同步磁盘最新内容
+ */
+export function initEditorWatchSync(): void {
+    if (diskSyncWired) return
+    diskSyncWired = true
+    onWorkspaceChanged(event => {
+        for (const fileKey of event.files) {
+            if (selfSavingKeys.has(fileKey)) continue
+            if (stagedEdits.has(fileKey)) continue
+            const draft = drafts.get(fileKey)
+            if (!draft || draft.dirty) continue
+            void (async () => {
+                try {
+                    const fresh = await readFileContent(fileKey)
+                    if (stagedEdits.has(fileKey)) return
+                    const cur = drafts.get(fileKey)
+                    if (!cur || cur.dirty || cur.text === fresh.content) return
+                    cur.text = fresh.content
+                    const view = views.get(fileKey)
+                    if (view && view.state.doc.toString() !== fresh.content) {
+                        suppressAutoSave.add(fileKey)
+                        try {
+                            view.dispatch({
+                                changes: { from: 0, to: view.state.doc.length, insert: fresh.content }
+                            })
+                            cur.dirty = false
+                            ContentRegistry.update?.(fileKey, { dirty: false })
+                        } finally {
+                            clearSaveTimer(fileKey)
+                            suppressAutoSave.delete(fileKey)
+                        }
+                    }
+                } catch {
+                    // 文件被外盘删除或正在写入时跳过
+                }
+            })()
+        }
+    })
+}
 
 /**
  * 读取已保存文本：本地存储里没有返回 null
@@ -126,6 +210,7 @@ export async function saveDraft(docKey: string, text?: string): Promise<void> {
     if (value === undefined) return
 
     clearSaveTimer(docKey)
+    selfSavingKeys.add(docKey)
     try {
         await writeFileContent(docKey, value)
         clearSaved(docKey)
@@ -141,6 +226,8 @@ export async function saveDraft(docKey: string, text?: string): Promise<void> {
             draft.dirty = true
         }
         console.error('保存文件失败', cause)
+    } finally {
+        window.setTimeout(() => selfSavingKeys.delete(docKey), 400)
     }
 }
 
@@ -163,8 +250,8 @@ export function writeDraft(docKey: string, text: string): void {
     }
 
     clearSaveTimer(docKey)
-    // AI 待确认改动未落定前不自动保存，避免「取消」失效
-    if (stagedEdits.has(docKey)) return
+    // AI 待确认改动未落定或正在回滚时不自动保存，避免「取消」失效或与删文件竞态
+    if (stagedEdits.has(docKey) || suppressAutoSave.has(docKey)) return
     if (!readSettings().editor.autoSave) return
     const timer = window.setTimeout(() => {
         saveTimers.delete(docKey)
@@ -180,9 +267,11 @@ export function writeDraft(docKey: string, text: string): void {
 export function dropDraft(docKey: string): void {
     clearSaveTimer(docKey)
     const draft = drafts.get(docKey)
-    // 有待确认改动时不自动保存，避免把未确认的文本写进文件
+    // 有待确认改动或正在回滚时不自动保存，避免把未确认文本写进文件
     const onDiscard = stagedDiscard.get(docKey)
-    if (!stagedEdits.has(docKey) && draft?.dirty && readSettings().editor.autoSave) void saveDraft(docKey)
+    if (!stagedEdits.has(docKey) && !suppressAutoSave.has(docKey) && draft?.dirty && readSettings().editor.autoSave) {
+        void saveDraft(docKey)
+    }
     drafts.delete(docKey)
     // 页签关闭后不再保留该文档的待确认改动，并通知面板标记为已放弃
     if (forgetStagedEdit(docKey)) {
@@ -217,7 +306,7 @@ export function readActiveDocument(): { key: string; name: string; ext: string; 
 }
 
 /**
- * 登记编辑器视图：挂载时写入，供应用改动时直接全文替换
+ * 登记编辑器视图：挂载时写入，供应用改动与行跳转时操作
  * @param docKey 文档标识
  * @param view 编辑器视图
  */
@@ -232,6 +321,77 @@ export function registerEditorView(docKey: string, view: EditorView): void {
  */
 export function unregisterEditorView(docKey: string, view: EditorView): void {
     if (views.get(docKey) === view) views.delete(docKey)
+}
+
+/**
+ * 在已挂载的编辑器视图上执行行范围跳转与高亮闪烁
+ */
+function applyRevealOnView(docKey: string, view: EditorView, startLine: number, endLine: number): void {
+    const totalLines = view.state.doc.lines
+    const fromLine = Math.max(1, Math.min(totalLines, startLine))
+    const toLine = Math.max(fromLine, Math.min(totalLines, endLine))
+    const fromInfo = view.state.doc.line(fromLine)
+    const toInfo = view.state.doc.line(toLine)
+    const selection = fromLine === toLine
+        ? EditorSelection.single(fromInfo.from)
+        : EditorSelection.single(fromInfo.from, toInfo.to)
+
+    view.dispatch({
+        selection,
+        effects: [
+            EditorView.scrollIntoView(fromInfo.from, { y: 'center' }),
+            setLineRevealEffect.of({ fromLine, toLine })
+        ]
+    })
+    view.focus()
+
+    const prevTimer = revealTimers.get(docKey)
+    if (prevTimer !== undefined) window.clearTimeout(prevTimer)
+    const timer = window.setTimeout(() => {
+        revealTimers.delete(docKey)
+        const currentView = views.get(docKey)
+        if (currentView) currentView.dispatch({ effects: setLineRevealEffect.of(null) })
+    }, 2600)
+    revealTimers.set(docKey, timer)
+}
+
+/**
+ * 跳转到指定文档的目标行或行范围：视图已挂载则立即滚动高亮，否则写入挂起队列待挂载时执行
+ */
+export function revealEditorLines(docKey: string, startLine?: number, endLine?: number): void {
+    if (!startLine || startLine < 1) return
+    const targetEnd = endLine && endLine >= startLine ? endLine : startLine
+    const view = views.get(docKey)
+    if (view) {
+        pendingReveals.delete(docKey)
+        applyRevealOnView(docKey, view, startLine, targetEnd)
+        return
+    }
+    pendingReveals.set(docKey, { startLine, endLine: targetEnd })
+}
+
+/**
+ * 编辑器视图挂载后消费挂起的行范围跳转
+ */
+export function consumePendingReveal(docKey: string, view: EditorView): void {
+    const req = pendingReveals.get(docKey)
+    if (!req) return
+    pendingReveals.delete(docKey)
+    window.requestAnimationFrame(() => {
+        if (views.get(docKey) === view) {
+            applyRevealOnView(docKey, view, req.startLine, req.endLine)
+        }
+    })
+}
+
+/**
+ * 读取某个已打开文档的当前选区（用于替换局部代码）
+ */
+export function readEditorSelection(docKey: string): { from: number; to: number; empty: boolean } | null {
+    const view = views.get(docKey)
+    if (!view) return null
+    const sel = view.state.selection.main
+    return { from: sel.from, to: sel.to, empty: sel.empty }
 }
 
 /**
@@ -255,6 +415,54 @@ export function applyEditorText(docKey: string, text: string): void {
  */
 export function closeEditorFile(docKey: string): void {
     ContentRegistry.close?.(docKey)
+    ContentRegistry.close?.(`diff:${docKey}`)
+}
+
+/**
+ * 按路径前缀关闭所有受影响的编辑器与 diff 页签（目录删除 / 重命名时使用）
+ * @param prefixPath 目录或文件 key
+ */
+export function closeEditorFilesByPrefix(prefixPath: string): void {
+    const keys = new Set<string>([
+        prefixPath,
+        ...drafts.keys(),
+        ...stagedEdits.keys()
+    ])
+    for (const key of keys) {
+        if (key === prefixPath || key.startsWith(`${prefixPath}/`)) {
+            closeEditorFile(key)
+        }
+    }
+}
+
+/**
+ * 将 AI 回复中的代码片段应用到当前激活的编辑器页签并进入二次确认态：
+ * 若当前编辑器有选区则替换选区，否则替换全文，并在编辑器顶部显示「确认应用 / 取消应用」
+ * @param code 要应用的代码文本
+ * @returns 是否成功暂存
+ */
+export function stageCodeToActiveEditor(code: string): boolean {
+    if (!activeDoc) return false
+    const key = activeDoc.key
+    const title = activeDoc.name
+    const view = views.get(key)
+    const currentText = view ? view.state.doc.toString() : readDraft(key)
+    let after = code
+    if (view) {
+        const sel = view.state.selection.main
+        if (!sel.empty) {
+            after = currentText.slice(0, sel.from) + code + currentText.slice(sel.to)
+        }
+    }
+    const existing = stagedEdits.get(key)
+    stageEditorText({
+        path: key,
+        title,
+        before: existing?.before ?? currentText,
+        after
+    })
+    ContentRegistry.activate?.(key)
+    return true
 }
 
 /**
@@ -281,6 +489,7 @@ export interface StagedEdit {
     title: string
     before: string
     after: string
+    wasDirty?: boolean
 }
 
 /// 暂存改动所需的入参
@@ -306,11 +515,165 @@ const stagedState = onRef({
     version: 0 as number
 })
 
+/// 跨文件 / 跨变更块导航游标
+export interface StagedChangePoint {
+    path: string
+    title: string
+    hunkIndex: number
+    oldStart: number
+    newStart: number
+    newEnd: number
+    header: string
+}
+
+const changeNavState = onRef({
+    activeIndex: 0 as number,
+    activePath: '' as string,
+    activeHunkIndex: 0 as number,
+    focusNonce: 0 as number
+})
+
+let stagedNavigator: {
+    openDiff?: (edit: StagedEdit) => void
+    openFile?: (path: string, startLine: number, endLine: number) => Promise<boolean | void> | void
+} = {}
+
+/**
+ * 注册改动导航回调（由 editor_core_part/index.tsx 在装配时注入）
+ */
+export function registerStagedNavigator(handlers: {
+    openDiff?: (edit: StagedEdit) => void
+    openFile?: (path: string, startLine: number, endLine: number) => Promise<boolean | void> | void
+}): void {
+    stagedNavigator = handlers
+}
+
 /**
  * 通知待确认改动已变化
  */
 function bumpStaged(): void {
     stagedState.version = Number(stagedState.version) + 1
+    if (!stagedEdits.size) {
+        changeNavState.activeIndex = 0
+        changeNavState.activePath = ''
+        changeNavState.activeHunkIndex = 0
+        changeNavState.focusNonce = 0
+    }
+}
+
+/**
+ * 枚举全部待确认改动中的变更块（跨文件按修改顺序拼接）
+ */
+export function listStagedChangePoints(): StagedChangePoint[] {
+    Number(stagedState.version)
+    const points: StagedChangePoint[] = []
+    for (const edit of stagedEdits.values()) {
+        const hunks = extractDiffHunks(edit.before, edit.after, 3)
+        if (hunks.length > 0) {
+            for (const hunk of hunks) {
+                points.push({
+                    path: edit.path,
+                    title: edit.title,
+                    hunkIndex: hunk.index,
+                    oldStart: hunk.oldStart,
+                    newStart: hunk.newStart,
+                    newEnd: Math.max(hunk.newStart, hunk.newStart + Math.max(0, hunk.newLines - 1)),
+                    header: hunk.header
+                })
+            }
+        } else if (edit.before !== edit.after) {
+            points.push({
+                path: edit.path,
+                title: edit.title,
+                hunkIndex: 0,
+                oldStart: 1,
+                newStart: 1,
+                newEnd: 1,
+                header: '@@ -1,1 +1,1 @@'
+            })
+        }
+    }
+    return points
+}
+
+/**
+ * 读取当前变更导航状态（带响应订阅）
+ */
+export function readStagedNavState(): {
+    activeIndex: number
+    activePath: string
+    activeHunkIndex: number
+    focusNonce: number
+    total: number
+    current: StagedChangePoint | null
+} {
+    const points = listStagedChangePoints()
+    const total = points.length
+    const focusNonce = Number(changeNavState.focusNonce)
+    const rawIndex = Number(changeNavState.activeIndex)
+    const activeIndex = total > 0 ? Math.max(0, Math.min(total - 1, rawIndex)) : 0
+    return {
+        activeIndex,
+        activePath: String(changeNavState.activePath),
+        activeHunkIndex: Number(changeNavState.activeHunkIndex),
+        focusNonce,
+        total,
+        current: total > 0 ? points[activeIndex] : null
+    }
+}
+
+/**
+ * 跳转到指定索引的变更块；若当前正在浏览 Diff 页签或指定 diff 模式，则在 Diff 中切换定位
+ */
+export function jumpToStagedChange(index: number, mode: 'auto' | 'diff' | 'editor' = 'auto'): void {
+    const points = listStagedChangePoints()
+    if (!points.length) return
+    const targetIdx = ((index % points.length) + points.length) % points.length
+    const point = points[targetIdx]
+    const edit = stagedEdits.get(point.path)
+    if (!edit) return
+
+    changeNavState.activeIndex = targetIdx
+    changeNavState.activePath = point.path
+    changeNavState.activeHunkIndex = point.hunkIndex
+    changeNavState.focusNonce = Number(changeNavState.focusNonce) + 1
+
+    const currentActiveKey = ContentRegistry.activeKey?.() ?? ''
+    const useDiff = mode === 'diff' || (mode === 'auto' && currentActiveKey.startsWith('diff:'))
+    if (useDiff && stagedNavigator.openDiff) {
+        stagedNavigator.openDiff(edit)
+        return
+    }
+    if (stagedNavigator.openFile) {
+        void stagedNavigator.openFile(point.path, point.newStart, point.newEnd)
+    } else {
+        revealEditorLines(point.path, point.newStart, point.newEnd)
+    }
+}
+
+/**
+ * 上一处 / 下一处变更块跳转（支持跨文件循环定位）
+ */
+export function navigateStagedChange(delta: number, mode: 'auto' | 'diff' | 'editor' = 'auto'): void {
+    const points = listStagedChangePoints()
+    if (!points.length) return
+    const hasFocused = Number(changeNavState.focusNonce) > 0
+    const cur = Number(changeNavState.activeIndex)
+    const nextIdx = hasFocused ? cur + delta : delta >= 0 ? 0 : points.length - 1
+    jumpToStagedChange(nextIdx, mode)
+}
+
+/**
+ * 当用户点击某个文件胶囊查看 Diff 时，把游标同步到该文件的第一处变更
+ */
+export function focusStagedFileChange(path: string): void {
+    const points = listStagedChangePoints()
+    const idx = points.findIndex(pt => pt.path === path)
+    if (idx < 0) return
+    changeNavState.activeIndex = idx
+    changeNavState.activePath = points[idx].path
+    changeNavState.activeHunkIndex = points[idx].hunkIndex
+    changeNavState.focusNonce = Number(changeNavState.focusNonce) + 1
 }
 
 /**
@@ -382,12 +745,14 @@ export function discardAllStagedEdits(): number {
  */
 export function stageEditorText(input: StagedEditInput): void {
     const previous = stagedEdits.get(input.path)
+    const wasDirty = previous ? !!previous.wasDirty : Boolean(drafts.get(input.path)?.dirty)
     stagedEdits.set(input.path, {
         path: input.path,
         title: input.title,
         // 同一文件再次改动时保留最初的基线，取消可回到本轮 AI 之前
         before: previous?.before ?? input.before ?? readDraft(input.path),
-        after: input.after
+        after: input.after,
+        wasDirty
     })
     if (input.onApply) stagedApply.set(input.path, input.onApply)
     if (input.onDiscard) stagedDiscard.set(input.path, input.onDiscard)
@@ -407,12 +772,13 @@ export async function applyStagedEdit(path: string): Promise<void> {
     const done = stagedApply.get(path)
     stagedApply.delete(path)
     stagedDiscard.delete(path)
+    ContentRegistry.close?.(`diff:${path}`)
     bumpStaged()
     done?.()
 }
 
 /**
- * 取消待确认改动：恢复暂存前的文本并通知面板
+ * 取消待确认改动：恢复暂存前的文本并通知面板，同时禁止触发竞态自动保存
  * @param path 文档 key
  */
 export function discardStagedEdit(path: string): void {
@@ -422,7 +788,25 @@ export function discardStagedEdit(path: string): void {
     const done = stagedDiscard.get(path)
     stagedApply.delete(path)
     stagedDiscard.delete(path)
-    applyEditorText(path, edit.before)
+
+    suppressAutoSave.add(path)
+    clearSaveTimer(path)
+    try {
+        applyEditorText(path, edit.before)
+        if (!edit.wasDirty) {
+            const draft = drafts.get(path)
+            if (draft) {
+                draft.text = edit.before
+                draft.dirty = false
+            }
+            ContentRegistry.update?.(path, { dirty: false })
+        }
+    } finally {
+        clearSaveTimer(path)
+        suppressAutoSave.delete(path)
+    }
+
+    ContentRegistry.close?.(`diff:${path}`)
     bumpStaged()
     done?.()
 }

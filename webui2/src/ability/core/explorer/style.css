@@ -23,6 +23,7 @@
 .explorer__toolbar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: var(--wb-space-sm);
     flex: 0 0 auto;
     padding: var(--wb-space-xs) var(--wb-space-md);
@@ -106,8 +107,8 @@
     display: flex;
     align-items: center;
     gap: var(--wb-space-xs);
-    flex: 0 0 auto;
-    width: calc(200px * var(--wb-scale));
+    flex: 0 1 calc(200px * var(--wb-scale));
+    min-width: calc(110px * var(--wb-scale));
     height: var(--wb-control-lg);
     padding-inline: var(--wb-space-sm);
     border: var(--wb-border-width) solid var(--wb-border-color);
@@ -164,6 +165,81 @@
 
 .explorer__cmd:hover {
     background: var(--wb-hover-bg);
+}
+
+.explorer__cmd:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.explorer-spin {
+    animation: explorer-rotate 1s linear infinite;
+}
+
+@keyframes explorer-rotate {
+    to { transform: rotate(360deg); }
+}
+
+.explorer__upload {
+    display: flex;
+    flex-direction: column;
+    gap: calc(4px * var(--wb-scale));
+    flex: 0 0 auto;
+    padding: var(--wb-space-xs) var(--wb-space-md);
+    border-bottom: var(--wb-border-width) solid var(--wb-border-color);
+    background: color-mix(in srgb, var(--wb-color-focus) 7%, var(--wb-page-bg));
+    font-size: var(--wb-font-size-xs);
+}
+
+.explorer__upload--done {
+    background: color-mix(in srgb, var(--wb-color-success, #22c55e) 10%, var(--wb-page-bg));
+    color: var(--wb-color-success, #16a34a);
+}
+
+.explorer__upload--error {
+    background: color-mix(in srgb, var(--wb-color-error, #ef4444) 10%, var(--wb-page-bg));
+    color: var(--wb-color-error, #cf222e);
+}
+
+.explorer__upload-info {
+    display: flex;
+    align-items: center;
+    gap: var(--wb-space-sm);
+    min-width: 0;
+}
+
+.explorer__upload-title {
+    flex: 0 0 auto;
+    font-weight: 500;
+}
+
+.explorer__upload-entry {
+    flex: 1;
+    min-width: 0;
+    color: var(--wb-text-color-secondary);
+}
+
+.explorer__upload-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: auto;
+    padding: 2px;
+    border: none;
+    border-radius: var(--wb-radius-sm);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+}
+
+.explorer__upload-close:hover {
+    background: var(--wb-hover-bg);
+}
+
+.explorer__content--drag {
+    outline: 2px dashed var(--wb-color-focus);
+    outline-offset: -4px;
+    background: color-mix(in srgb, var(--wb-color-focus) 6%, transparent);
 }
 
 /* ============ 主体：导航树 + 内容区 ============ */
@@ -371,8 +447,30 @@
 }
 
 /* 网格空状态占满整行 */
-.explorer__content--grid .explorer__empty {
+.explorer__content--grid .explorer__empty,
+.explorer__content--grid .explorer__more {
     grid-column: 1 / -1;
+}
+
+.explorer__more {
+    display: flex;
+    justify-content: center;
+    padding: var(--wb-space-sm) 0;
+}
+
+.explorer__more-btn {
+    padding: var(--wb-space-xs) var(--wb-space-md);
+    border: var(--wb-border-width) solid var(--wb-border-color);
+    border-radius: var(--wb-radius-md);
+    background: transparent;
+    color: var(--wb-text-color-secondary);
+    font-size: var(--wb-font-size-xs);
+    cursor: pointer;
+}
+
+.explorer__more-btn:hover {
+    border-color: var(--wb-color-focus);
+    color: var(--wb-color-focus);
 }
 
 /* ============ 状态栏 ============ */

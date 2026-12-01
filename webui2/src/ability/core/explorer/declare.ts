@@ -25,6 +25,9 @@ export namespace ExplorerFacade {
         kind: NodeKind
         children?: Node[]
         ext?: string
+        loaded?: boolean
+        hasChildren?: boolean
+        hasSubdirs?: boolean
     }
 }
 
@@ -49,6 +52,29 @@ export interface ExplorerItem {
     selected: boolean
 }
 
+/// 资源管理器右键上下文事件：右键条目时传入 node；右键目录空白处时 node 为 null，targetDir 为当前目录
+export interface ExplorerContextEvent {
+    node: ExplorerFacade.Node | null
+    currentDir: ExplorerFacade.Node | null
+    x: number
+    y: number
+    navigate: (key: string) => void
+}
+
+/**
+ * 上传进度状态（支持普通文件与压缩包异步解压进度）
+ */
+export interface ExplorerUploadState {
+    active: boolean
+    phase: 'uploading' | 'extracting' | 'done' | 'error'
+    fileName: string
+    percent: number
+    extractedEntries?: number
+    totalEntries?: number
+    currentEntry?: string
+    message?: string
+}
+
 /**
  * 组件属性
  * - {@link roots} 根节点，由调用方注入（工作区请求结果）
@@ -56,6 +82,8 @@ export interface ExplorerItem {
  * - {@link onSelect} 单击选中
  * - {@link onOpen} 双击打开，目录的双击由组件内部进入
  * - {@link onNavigate} 进入目录后回调，后退 / 前进 / 双击 / 面包屑都会触发
+ * - {@link onContextMenu} 右键条目前景/空白处触发，由外部挂载新建/重命名/删除/添加到对话菜单
+ * - {@link onUploadFiles} 上传文件/压缩包并汇报进度
  */
 export interface ExplorerProps {
     roots?: ExplorerFacade.Node[]
@@ -63,16 +91,29 @@ export interface ExplorerProps {
     onSelect?: (node: ExplorerFacade.Node) => void
     onOpen?: (node: ExplorerFacade.Node) => void
     onNavigate?: (node: ExplorerFacade.Node) => void
+    onContextMenu?: (event: ExplorerContextEvent) => void
+    onLoadChildren?: (key: string) => Promise<unknown> | void
+    onUploadFiles?: (
+        dirKey: string,
+        files: File[],
+        onProgress: (state: ExplorerUploadState) => void
+    ) => Promise<void>
 }
 
 /**
  * 弹窗属性
  * - {@link roots} 根节点，由调用方注入当前工作区
  * - {@link onConfirm} 点击「确定」时回调，带上当前选中的节点与显示范围
+ * - {@link onContextMenu} 弹窗内文件树/条目右键菜单回调
+ * - {@link onLoadChildren} 目录按需懒加载回调
+ * - {@link onUploadFiles} 上传文件/压缩包到当前目录回调
  */
 export interface ExplorerDialogProps {
     roots?: ExplorerFacade.Node[]
     onConfirm?: (node: ExplorerFacade.Node, scope: ExplorerScope) => void
+    onContextMenu?: (event: ExplorerContextEvent) => void
+    onLoadChildren?: (key: string) => Promise<unknown> | void
+    onUploadFiles?: ExplorerProps['onUploadFiles']
 }
 
 /**
@@ -111,6 +152,10 @@ export interface ExplorerProxyData {
     crumbs: ExplorerFacade.Node[]
     navRows: ExplorerNavRow[]
     items: ExplorerItem[]
+    totalCount: number
+    hasMore: boolean
+    loading: boolean
+    loadMore: () => void
     query: string
     hint: string
     emptyText: string
@@ -126,4 +171,9 @@ export interface ExplorerProxyData {
     toggleNav: (node: ExplorerFacade.Node) => void
     selectItem: (node: ExplorerFacade.Node) => void
     openItem: (node: ExplorerFacade.Node) => void
+    openContextMenu?: (node: ExplorerFacade.Node | null, x: number, y: number) => void
+    canUpload?: boolean
+    uploadState?: ExplorerUploadState | null
+    uploadFiles?: (files: File[]) => void
+    dismissUpload?: () => void
 }
