@@ -6,10 +6,19 @@ import { createEditTool } from "./edit.ts";
 import { createBashTool } from "./bash.ts";
 import { createLsTool } from "./ls.ts";
 import { createGrepTool } from "./grep.ts";
+import { createListfTool } from "./listf/bin.ts";
 
-export { createReadTool, createWriteTool, createEditTool, createBashTool, createLsTool, createGrepTool };
+export {
+	createReadTool,
+	createWriteTool,
+	createEditTool,
+	createBashTool,
+	createLsTool,
+	createGrepTool,
+	createListfTool,
+};
 
-/** 基础工具集：read / write / edit / ls / grep / bash 六个 */
+/** 基础工具集：read / write / edit / ls / grep / bash / listf 七个 */
 export function createCodingTools(cwd: string, cache?: ReadCache): AgentTool<any>[] {
 	return [
 		createReadTool(cwd, cache) as AgentTool<any>,
@@ -18,5 +27,6 @@ export function createCodingTools(cwd: string, cache?: ReadCache): AgentTool<any
 		createLsTool(cwd) as AgentTool<any>,
 		createGrepTool(cwd) as AgentTool<any>,
 		createBashTool(cwd) as AgentTool<any>,
+		createListfTool(cwd) as AgentTool<any>,
 	];
 }
