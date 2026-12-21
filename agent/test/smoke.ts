@@ -171,17 +171,11 @@ async function main() {
 	console.log("[7] 多模式工具过滤");
 	const all = createCodingTools(cwd);
 	const planTools = filterToolsByMode(all, "plan");
-	assert(
-		planTools.length === 4 &&
-			planTools.some((t) => t.name === "ls") &&
-			planTools.some((t) => t.name === "grep") &&
-			planTools.some((t) => t.name === "listf"),
-		"plan 模式保留 read / ls / grep / listf（只读四工具）",
-	);
+	assert(planTools.length === 3 && planTools.some((t) => t.name === "ls") && planTools.some((t) => t.name === "grep"), "plan 模式保留 read / ls / grep");
 	const reviewTools = filterToolsByMode(all, "review");
-	assert(reviewTools.length === 4, "review 模式只读四工具齐全（含 listf）");
+	assert(reviewTools.length === 3, "review 模式只读三工具齐全");
 	const defaultTools = filterToolsByMode(all, "default");
-	assert(defaultTools.length === 7, "default 模式七工具齐全（含 listf）");
+	assert(defaultTools.length === 6, "default 模式六工具齐全");
 
 	console.log("\n✅ 冒烟测试通过");
 	console.log("产物目录:", cwd, "数据目录:", dataDir);
