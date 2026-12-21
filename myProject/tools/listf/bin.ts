@@ -15,7 +15,7 @@
 
 import * as path from "node:path";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import { assertExists, resolvePath, truncate } from "../../utils/fs-utils.ts";
+import { assertExists, resolvePath, truncate } from "../../shares/fs-utils.ts";
 import type { ListfParams } from "./abc.ts";
 import { runListf } from "./src/listf.ts";
 
