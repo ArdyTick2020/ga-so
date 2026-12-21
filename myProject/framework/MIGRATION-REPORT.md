@@ -160,8 +160,7 @@ agent 调用 tool.execute(id, params)
 - `framework/kernel/`：`tools/{read,write,edit,bash,ls,grep,index}.ts`、`tool-runner.ts`、`modes.ts`、`sandbox.ts`、`mcp.ts`、`compaction.ts`、`cache-layers.ts`、`reasonix.ts`、`task-checkpoint.ts`、`prompt-template.ts`（17 文件）
 - `framework/orchestration/agent-factory.ts`（1 文件，import 路径改为四层相对路径）
 - `framework/access/`：`api-server.ts`（抽出 `executeTurnLifecycle` 到 `agent-lifecycle.ts`）、`agent-lifecycle.ts`（新增，迁移自 `api-server.ts` 的 `MAX_AUTO_CORRECTIONS`/`countUserMessages`/`repairTailForContinuation`/`executeTurnLifecycle`）、`main.ts`、`server.ts`、`pi-agent.ts`（import 路径调整）
-- `framework/test/`：`foundation.test.ts`、`kernel.test.ts`、`orchestration.test.ts`、`access.test.ts`（四层分层测试，逐层断言）
-- `framework/tsconfig.json`（继承老项目编译选项，paths 指向 `../agent/vendor` 以复用 vendor 类型与运行时）
+- `framework/index.ts`（统一出口：re-export 四层公开的类、函数与类型，供后续工具/外部按抽象调用框架能力）
 
 import 路径调整（唯一改动类型，逻辑零改写）：
 - `kernel/tools/*` 的 `../utils/fs-utils.ts`→`../../foundation/fs-utils.ts`、`../cache.ts`→`../../foundation/cache.ts`
@@ -172,13 +171,17 @@ import 路径调整（唯一改动类型，逻辑零改写）：
 
 删除的占位（原骨架，已跟踪）：`framework/entrance.ts`、`framework/{access,foundation,kernel,orchestration}/.gitkeep`——避免遗留空文件/空目录。
 
+后续调整：删除 `framework/test/`（四个分层测试文件）与 `framework/tsconfig.json`；`framework/index.ts` 补全为统一导出入口。
+
 未改动：`webserver/`、`webui2/`、`agent/`（含原 `src`/`test`/`vendor`）、`.gitignore`、任何外部调用/数据格式/异常语义/配置方式。
 
 ---
 
-## 8. 测试与验证结果（四层分别列出，未虚构）
+## 8. 测试与验证结果（迁移时记录，未虚构）
 
-运行方式：在 `agent/` 目录以 `npx tsx ../framework/test/<layer>.test.ts` 执行（复用老项目 `tsconfig` 的 `@earendil-works/*` 路径解析；`framework/tsconfig.json` 同步指向 `../agent/vendor`）。
+> 现状：`framework/test/` 与 `framework/tsconfig.json` 已按后续要求删除，framework 不再自带测试与独立 tsconfig；以下为迁移当时的执行记录，回归可复用 `agent/` 的 tsconfig 或外部测试副本。
+
+迁移时运行方式：在 `agent/` 目录以 `npx tsx ../framework/test/<layer>.test.ts` 执行（复用老项目 `tsconfig` 的 `@earendil-works/*` 路径解析；`framework/tsconfig.json` 曾同步指向 `../agent/vendor`）。
 
 | 层 | 命令 | 结果 | 断言数 |
 |----|------|------|-------|
@@ -193,7 +196,7 @@ import 路径调整（唯一改动类型，逻辑零改写）：
 - **Orchestration**：`buildAgent` 组装运行时暴露全部子系统；demo 假模型驱动 write+read+最终答复闭环；会话落盘可加载；检查点建立可读回。
 - **Access**：`createAgentLifecycle` 单轮生命周期（busy 守卫、task_checkpoint/agent_end 广播、驱动 demo 写出文件）；`createAgentApiServer` 启动、`GET /api/state`、POST /api/prompt 202 异步、`/api/events` SSE 收到 `agent_end`、HTTP 驱动 demo 写出文件。
 
-类型检查（`npx tsc --noEmit -p framework/tsconfig.json`）：
+类型检查（迁移时执行 `npx tsc --noEmit -p framework/tsconfig.json`；该 tsconfig 现已删除，不再适用）：
 - `framework/` 非 vendor 报错共 38 处，**全部为老项目既有**的六工具「参数对象多余 `type` 属性 + 泛型参数推断为 `unknown`」类型错误（与 `agent/` 基线 38 处**逐字一致**，仅路径前缀不同）——属老项目既有状态，迁移未新增也未扩大。
 - 本次迁移过程中曾出现的 1 处测试文件类型告警（`foundation.test.ts` StreamFn 返回值比较）已修正，现已无新增类型错误。
 - `vendor/` 下的 `@anthropic-ai/sdk` 缺失等错误为 vendor 既有状态，与老项目基线一致，且 demo 路径运行时并不加载该 SDK（基线 `npm run smoke` 通过可证）。
@@ -216,6 +219,7 @@ import 路径调整（唯一改动类型，逻辑零改写）：
 - Q1：是否将 `agent/src` 入口切换为 `framework/access/*`（需改 `webserver/scripts/build-agent.mjs` 与 `package.json` 脚本，并删除/归档老 `src`）？本次按“只抽象四层、不改外部调用”未做。
 - Q2：老项目既有 38 处工具类型错误（`type` 多余属性 + `unknown` 泛型）是否一并修复？本次保持原状以不扩大迁移范围；如要修属独立重构。
 - Q3：Skill/RAG/Memory 等 NOT_PRESENT 能力，确认本次不建占位（已遵循）。
+- Q4：`framework/test/` 与 `framework/tsconfig.json` 已删除；`framework/index.ts` 已作为统一出口，导出四层公开的类、函数与类型。
 
 **后续建议（区分“当前必须”与“未来按需”）**
 - 当前必须处理（仅在你决定切换入口时）：执行 R1 的入口统一，并跑 `webserver` 的 AgentService 集成验证。
