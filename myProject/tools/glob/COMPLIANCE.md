@@ -48,4 +48,4 @@
 
 ## 框架改动说明
 
-**零改动**：未修改 `myProject/framework/` 与 `agent/` 任何文件；未新增公共抽象。理由：模式编译与遍历是 glob 私有能力（任务书 §6 禁止 grep 依赖 glob 的 bin.ts、禁止为复用引入复杂公共架构）；`myProject/utils/fs-utils.ts` 已是既有公共工具（resolvePath/assertExists/truncate），bin.ts 直接复用。
+**零改动**：未修改 `myProject/framework/` 与 `agent/` 任何文件；未新增公共抽象。理由：模式编译与遍历是 glob 私有能力（任务书 §6 禁止 grep 依赖 glob 的 bin.ts、禁止为复用引入复杂公共架构）；公共工具 fs-utils 现统一存于 `myProject/shares/fs-utils.ts`（项目既定位置，原 utils 已迁入 shares），bin.ts 直接复用之（引用已同步至 shares）。

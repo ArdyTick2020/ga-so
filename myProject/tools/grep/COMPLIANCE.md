@@ -73,4 +73,4 @@
 
 ## 框架改动说明
 
-**零改动** `myProject/framework/` 与 `agent/`。依据：① fs 组件（resolvePath/assertExists/truncate/isBinary）已在 `myProject/utils/fs-utils.ts` 公共层就绪；② 忽略匹配虽与 listf 同源，但任务书 §6 要求两工具保持独立（且 listf 的匹配器只服务目录浏览的 prune 语义、未含 `.rgignore`/require_git），故 grep 维护自己的适配版置于 `src/ignore.ts`；③ glob 完整引擎禁止在 grep 内复刻，grep 只保留过滤子集匹配器（`src/filter-glob.ts`）并明示其非完整引擎；④ 工具注册（createCodingTools）属 `agent/`/framework 装配面，按用户「只放 myProject、禁止改其他」的一贯约束未改动，接入方式见总报告。
+**零改动** `myProject/framework/` 与 `agent/`。依据：① fs 组件（resolvePath/assertExists/truncate/isBinary）已在公共工具位置 `myProject/shares/fs-utils.ts` 就绪（项目既定：公共工具统一放 shares，原 utils 已迁入，grep 引用已同步）；② 忽略匹配虽与 listf 同源，但任务书 §6 要求两工具保持独立（且 listf 的匹配器只服务目录浏览的 prune 语义、未含 `.rgignore`/require_git），故 grep 维护自己的适配版置于 `src/ignore.ts`；③ glob 完整引擎禁止在 grep 内复刻，grep 只保留过滤子集匹配器（`src/filter-glob.ts`）并明示其非完整引擎；④ 工具注册（createCodingTools）属 `agent/`/framework 装配面，按用户「只放 myProject、禁止改其他」的一贯约束未改动，接入方式见总报告。
