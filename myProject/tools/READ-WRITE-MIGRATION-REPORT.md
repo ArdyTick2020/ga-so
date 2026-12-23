@@ -24,7 +24,7 @@
 | 候选能力 | 处置 | 判定理由 |
 |---|---|---|
 | `ReadCache`（foundation/cache.ts，含 trackSlice/prune） | **复用**（既有公共能力，非新增） | read/write 共用（写后失效+去重）；mtime/size 校验内建；与 agent 版字节一致已核对 |
-| `resolvePath` / `assertExists` 等（framework/foundation/fs-utils.ts） | **复用**（仅 resolvePath） | 既有路径策略（~ 展开、相对 cwd 解析）；kernel read/write 同引用该路径 |
+| `resolvePath` 等公共工具（`myProject/shares/fs-utils.ts`） | **复用**（仅 resolvePath） | 项目既定：公共工具统一存放于 `shares/`（与 listf 同源引用）；保持既有路径策略（~ 展开、相对 cwd 解析）。注：`framework/foundation/fs-utils.ts` 另有一份内容相同的副本供 kernel 层引用，tools 层不引用之（见修訂記錄） |
 | 沙箱边界 | **不新加** | 既有政策：工具不自设白名单，`guardToolsSandbox` 由 agent-factory 在 sandboxRoot 时外层套用；工具内只做 fs 层错误明确化 |
 | 串流选行 / 分页 finalize（read） | 留 read 工具内 `src/streaming.ts` | 只有一个真实消费者（read）；无第二工具需要 |
 | truncateHead 整行裁剪（read） | 留 read 工具内 `src/truncate.ts` | 语义（行号加权+摘录+next）为 read 专属；Foundation 既有 `truncate` 为通用字元粗裁，语义不同不合并、不改动（其他工具可能依赖） |
@@ -121,7 +121,7 @@ office 功能启用另需在 myProject 执行 `npm install officeparser@8.9.1`�
 
 ## 9. 遗留问题（不在本任务范围，明确记录）
 
-1. **glob/grep 在 main 布局下不可载入（既有缺陷）**：`myProject/tools/glob/bin.ts` 与 `grep/bin.ts` 导入 `../../utils/fs-utils.ts`，但 main 无 `myProject/utils/` 目录（唯一 fs-utils 在 `framework/foundation/` 与 `shares/`）。本地旧快照掩盖了此问题（本任务同步前以该旧布局实测 glob 15/15、grep 16/16 通过）。修法（二选一，属 grep/glob 维护方范围）：改两处 import 至 `framework/foundation/fs-utils.ts`，或补 `myProject/utils/fs-utils.ts` 副本。**本任务新工具已用正确路径 `framework/foundation/fs-utils.ts`，不受此缺陷影响。**
+1. **glob/grep 公共工具引用已修正（见下方修訂記錄）**：原缺陷为两工具 bin.ts 仍导入已迁入 shares 的旧 `utils/fs-utils.ts` 路径；现已统一指向 `shares/fs-utils.ts`（不建立 utils），两工具在 main 布局下恢复可载入（测试实测）。遗留观察：`framework/foundation/fs-utils.ts` 与 `shares/fs-utils.ts` 内容相同的副本仍并存，前者供 kernel 层工具引用——是否进一步合并为单一来源属架构决定，待项目负责人确认（本任务不删既有档案）。
 2. **officeparser 未随仓部署**：启用结构化文档读取需部署时安装（§3、§8）；在未安装环境 Office 格式为明确错误（非静默降级），并已在工具 description 与错误文案中指明安装方法。
 3. 无其他遗留。ReadCache/沙箱/组装链路均复用既有实现，未发现阻断项。
 
@@ -131,4 +131,15 @@ office 功能启用另需在 myProject 执行 `npm install officeparser@8.9.1`�
 - **Write 是否通过**：✅ 34/34（全部以磁碟内容断言，含并发与恢复）。
 - **Framework 四层是否完成适配**：✅ Access 不涉、Orchestration 契约相容零改动、Kernel 外置落点符合惯例、Foundation 复用 2 项既有能力且新增抽象 0 项（每项判定见 §2）。
 - **Agent 整合是否完成**：工厂签名与组装形式实测相容（smoke 14/14）；按既有三工具惯例不修改组装代码，切换点见 §8——**工具本体整合完成，组装切换为明确的可选后续步骤**。
-- **遗留问题**：§9 三条（其中第 1 条为既有缺陷、与本任务无关，但记录在案）。
+- **遗留问题**：§9 第 1 条已在下方修訂記錄中修正（glob/grep 改指 shares）；第 2 条（officeparser 部署）仍为部署事项；foundation 副本是否合并见 §9 第 1 条末段，待确认。
+
+## 修訂記錄（公共工具位置統一至 shares）
+
+項目負責人確認：公共工具統一存放在 `myProject/shares/`（原 `utils/` 已遷入，`shares/fs-utils.ts` 為正規位置，與 listf 既有引用一致）；不再建立 `utils/`。本報告初版將 `framework/foundation/fs-utils.ts` 誤記為 tools 層正規引用位置，現修正如下：
+
+- `tools/read/src/read-core.ts`、`tools/write/src/write-core.ts`：`resolvePath` 引用由 `framework/foundation/fs-utils.ts` 改為 `shares/fs-utils.ts`（含檔頭註解）。
+- `tools/glob/bin.ts`、`tools/grep/bin.ts`：失效引用 `../../utils/fs-utils.ts` 改為 `../../shares/fs-utils.ts`（兩工具在 main 佈局下恢復可載入；僅改引用字串，不動工具邏輯）。
+- `tools/glob/COMPLIANCE.md`、`tools/grep/COMPLIANCE.md`：公共工具位置敘述同步更正為 shares。
+- 本報告 §2、§9、§10 相應敘述已就地修正（初版「補 utils 副本」選項作廢，不採）。
+
+`framework/foundation/fs-utils.ts` 副本仍被 kernel 層工具引用（內容與 shares 版相同）；是否移除副本並將 kernel 引用一併指向 shares，待項目負責人確認後另行處理，本修訂不刪檔。

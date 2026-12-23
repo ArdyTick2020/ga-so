@@ -14,7 +14,7 @@
  */
 
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import { assertExists, resolvePath, truncate } from "../../utils/fs-utils.ts";
+import { assertExists, resolvePath, truncate } from "../../shares/fs-utils.ts";
 import type { GlobParams } from "./abc.ts";
 import { runGlob } from "./src/glob.ts";
 

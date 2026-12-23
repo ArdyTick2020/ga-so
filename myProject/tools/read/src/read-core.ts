@@ -4,15 +4,15 @@
  * 分流顺序：路径校验 → stat（目录/不存在/权限）→ Office 副档名 / 媒体魔数 →
  * 文本快路径（buffer+ReadCache）或串流路径 → 分页/二进制/去重 → 组装结果。
  * 算法细节见 streaming.ts / office-read.ts / media.ts；本文件只编排，
- * 不实现选行或渲染算法。路径解析与 ReadCache 均复用既有公共能力
- * （framework/foundation/fs-utils.resolvePath、framework/foundation/cache.ReadCache，
- * 与 kernel/tools/read.ts 同路径）。
+ * 不实现选行或渲染算法。公共能力复用既有实现：路径解析用
+ * shares/fs-utils.resolvePath（公共工具统一存放位置，与 listf 同源），
+ * ReadCache 用 framework/foundation/cache.ReadCache。
  */
 
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import { resolvePath } from "../../../framework/foundation/fs-utils.ts";
+import { resolvePath } from "../../../shares/fs-utils.ts";
 import type { ReadCache } from "../../../framework/foundation/cache.ts";
 import type { ReadParams, ReadToolDetails, ReadToolOptions } from "../abc.ts";
 import { detectImageMime, isPdfMagic, MAX_MEDIA_BYTES, OFFICE_EXTENSIONS, SAMPLE_BYTES } from "./media.ts";
