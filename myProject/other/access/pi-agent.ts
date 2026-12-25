@@ -11,7 +11,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createAgentApiServer } from "./api-server.ts";
-import type { Mode } from "../kernel/modes.ts";
+import type { Mode } from "../../framework/kernel/modes.ts";
 
 interface PiAgentArgs {
 	port: number;

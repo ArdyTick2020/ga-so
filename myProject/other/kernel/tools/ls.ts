@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import { assertExists, resolvePath, truncate } from "../../foundation/fs-utils.ts";
+import { assertExists, resolvePath, truncate } from "../../../other/foundation/fs-utils.ts";
 
 export interface LsParams {
 	path?: string;

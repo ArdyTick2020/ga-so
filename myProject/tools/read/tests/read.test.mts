@@ -16,7 +16,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as zlib from "node:zlib";
 import { createReadTool } from "../bin.ts";
-import { ReadCache } from "../../../framework/foundation/cache.ts";
+import { ReadCache } from "../../../other/foundation/cache.ts";
 import { selectPageFromLines, selectPageFromStream } from "../src/streaming.ts";
 
 // ---------- 测验框架（与 glob/grep 测验同款风格） ----------

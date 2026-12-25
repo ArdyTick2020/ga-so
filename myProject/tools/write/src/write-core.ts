@@ -13,7 +13,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { resolvePath } from "../../../shares/fs-utils.ts";
-import type { ReadCache } from "../../../framework/foundation/cache.ts";
+import type { ReadCache } from "../../../other/foundation/cache.ts";
 import type { WriteParams } from "../abc.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 

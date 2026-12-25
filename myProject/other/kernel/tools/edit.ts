@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import { assertExists, resolvePath } from "../../foundation/fs-utils.ts";
-import type { ReadCache } from "../../foundation/cache.ts";
+import { assertExists, resolvePath } from "../../../other/foundation/fs-utils.ts";
+import type { ReadCache } from "../../../other/foundation/cache.ts";
 
 export interface EditParams {
 	path: string;

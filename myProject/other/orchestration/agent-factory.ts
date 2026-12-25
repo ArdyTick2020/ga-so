@@ -11,29 +11,30 @@ import {
 } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { envApiKeyAuth } from "@earendil-works/pi-ai/auth/helpers";
-import { createCodingTools } from "../kernel/tools/index.ts";
-import { createReadTool } from "../kernel/tools/read.ts";
-import { createCompactionTransform, type CompactionController } from "../kernel/compaction.ts";
-import { withRetry } from "../foundation/retry.ts";
-import { ReadCache } from "../foundation/cache.ts";
-import { TrustStore } from "../foundation/trust.ts";
-import { SessionStore } from "../foundation/persistence.ts";
-import { StatsLogger, type UsageRecord } from "../foundation/stats.ts";
-import { wrapTool } from "../kernel/tool-runner.ts";
-import { connectMcpServers, type McpServerConfig } from "../kernel/mcp.ts";
-import { MODES, filterToolsByMode, type Mode } from "../kernel/modes.ts";
-import { loadCustomModels, syncCustomProviders } from "../foundation/custom-models.ts";
-import { guardToolsSandbox } from "../kernel/sandbox.ts";
-import { CacheLedger, PrefixTracker, VolatileScratch, splitSystem, type CacheBreakReason } from "../kernel/cache-layers.ts";
-import { AiExecutionLogger } from "../foundation/ai-logger.ts";
-import { TaskCheckpointStore } from "../kernel/task-checkpoint.ts";
-import { PromptTemplateManager, type ExternalDependenciesInput } from "../kernel/prompt-template.ts";
-import {
-	ReasonixEngine,
-	sortAgentTools,
-	type ReasonixLoopDecision,
-	type ReasonixOptimizationMetrics,
-} from "../kernel/reasonix.ts";
+import { createCodingTools } from "../../other/kernel/tools/index.ts";
+import { createReadTool } from "../../other/kernel/tools/read.ts";
+import { createCompactionTransform } from "../../other/kernel/compaction.ts";
+import type { CompactionController } from "../../framework/kernel/compaction.ts";
+import { withRetry } from "../../other/foundation/retry.ts";
+import { ReadCache } from "../../other/foundation/cache.ts";
+import { TrustStore } from "../../other/foundation/trust.ts";
+import { SessionStore } from "../../other/foundation/persistence.ts";
+import { StatsLogger, type UsageRecord } from "../../other/foundation/stats.ts";
+import { wrapTool } from "../../other/kernel/tool-runner.ts";
+import { connectMcpServers } from "../../other/kernel/mcp.ts";
+import type { McpServerConfig } from "../../framework/kernel/mcp.ts";
+import { MODES, filterToolsByMode } from "../../other/kernel/modes.ts";
+import type { Mode } from "../../framework/kernel/modes.ts";
+import { loadCustomModels, syncCustomProviders } from "../../other/foundation/custom-models.ts";
+import { guardToolsSandbox } from "../../other/kernel/sandbox.ts";
+import { CacheLedger, PrefixTracker, VolatileScratch, splitSystem } from "../../other/kernel/cache-layers.ts";
+import type { CacheBreakReason } from "../../framework/kernel/cache-layers.ts";
+import { AiExecutionLogger } from "../../other/foundation/ai-logger.ts";
+import { TaskCheckpointStore } from "../../other/kernel/task-checkpoint.ts";
+import { PromptTemplateManager } from "../../other/kernel/prompt-template.ts";
+import type { ExternalDependenciesInput } from "../../framework/kernel/prompt-template.ts";
+import { ReasonixEngine, sortAgentTools } from "../../other/kernel/reasonix.ts";
+import type { ReasonixLoopDecision, ReasonixOptimizationMetrics } from "../../framework/kernel/reasonix.ts";
 
 export interface MiniPiOptions {
 	cwd: string;

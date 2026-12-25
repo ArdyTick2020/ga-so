@@ -12,7 +12,7 @@ import * as path from "node:path";
 import * as http from "node:http";
 import { fileURLToPath } from "node:url";
 import { createAgentApiServer } from "./api-server.ts";
-import type { Mode } from "../kernel/modes.ts";
+import type { Mode } from "../../framework/kernel/modes.ts";
 
 interface ServerArgs {
 	port: number;

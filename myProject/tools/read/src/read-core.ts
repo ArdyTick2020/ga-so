@@ -6,14 +6,14 @@
  * 算法细节见 streaming.ts / office-read.ts / media.ts；本文件只编排，
  * 不实现选行或渲染算法。公共能力复用既有实现：路径解析用
  * shares/fs-utils.resolvePath（公共工具统一存放位置，与 listf 同源），
- * ReadCache 用 framework/foundation/cache.ReadCache。
+ * ReadCache 用 other/foundation/cache.ReadCache。
  */
 
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { resolvePath } from "../../../shares/fs-utils.ts";
-import type { ReadCache } from "../../../framework/foundation/cache.ts";
+import type { ReadCache } from "../../../other/foundation/cache.ts";
 import type { ReadParams, ReadToolDetails, ReadToolOptions } from "../abc.ts";
 import { detectImageMime, isPdfMagic, MAX_MEDIA_BYTES, OFFICE_EXTENSIONS, SAMPLE_BYTES } from "./media.ts";
 import { parseOfficeBuffer } from "./office-read.ts";

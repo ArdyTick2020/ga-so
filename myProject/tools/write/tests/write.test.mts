@@ -12,7 +12,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createWriteTool } from "../bin.ts";
 import { createReadTool } from "../../read/bin.ts";
-import { ReadCache } from "../../../framework/foundation/cache.ts";
+import { ReadCache } from "../../../other/foundation/cache.ts";
 
 let passed = 0;
 let failed = 0;

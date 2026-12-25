@@ -1,5 +1,5 @@
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import { TrustStore } from "../foundation/trust.ts";
+import { TrustStore } from "../../other/foundation/trust.ts";
 
 /** 会改动系统状态、需要信任放行的工具名 */
 const MUTATING = new Set(["write", "edit", "bash"]);

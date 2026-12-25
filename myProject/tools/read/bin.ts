@@ -15,7 +15,7 @@
  */
 
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { ReadCache } from "../../framework/foundation/cache.ts";
+import type { ReadCache } from "../../other/foundation/cache.ts";
 import type { ReadParams, ReadToolOptions } from "./abc.ts";
 import { runRead } from "./src/read-core.ts";
 
