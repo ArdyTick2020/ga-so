@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "strict": true },
+  "include": ["runtime/**/*.ts", "shares/**/*.ts", "tools/**/*.ts", "framework2/**/*.ts"]
+}

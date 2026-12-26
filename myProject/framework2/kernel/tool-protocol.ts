@@ -37,8 +37,8 @@ export type ToolName = string;
  */
 export interface JsonSchema {
 	readonly [key: string]: JsonSchemaValue | undefined;
-	/** 值类型。工具参数 Schema 根节点应为 "object"。 */
-	readonly type?: "string" | "number" | "boolean" | "object" | "array" | "null";
+	/** 值类型。工具参数 Schema 根节点应为 "object"。允许类型数组（JSON Schema type union，如 ["string","array"]）。 */
+	readonly type?: "string" | "number" | "boolean" | "object" | "array" | "null" | readonly ("string" | "number" | "boolean" | "object" | "array" | "null")[];
 	/** 对象属性名到各自的 Schema。 */
 	readonly properties?: Readonly<Record<string, JsonSchema>>;
 	/** 必填属性名列表（OpenAI Function Calling / MCP 均以 required 表达必填参数）。 */
