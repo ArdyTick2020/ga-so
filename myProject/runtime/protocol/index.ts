@@ -48,3 +48,19 @@ export {
 } from "./validate.ts";
 export { anthropicMessagesAdapter } from "./adapters/anthropic-messages.ts";
 export { openaiChatAdapter } from "./adapters/openai-chat.ts";
+
+// ---- Tool Protocol 执行边界（工具接入；propmt-9） ----
+export {
+	ToolRegistry,
+	executeToolCall,
+	toolResultToMessage,
+	alwaysComplete,
+	type ToolEntrypoint,
+	type ToolEntrypointResult,
+	type CompletionDecision,
+	type ToolHostTextContent,
+	type ToolHostImageContent,
+	type CompletionPolicy,
+	type ToolExecutionOptions,
+} from "./tools.ts";
+export { createAgentToolRegistry, createTaskStore, type AgentToolRegistryOptions } from "./agent-tools.ts";
