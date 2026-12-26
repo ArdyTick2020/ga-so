@@ -19,7 +19,7 @@ import * as http from "node:http";
 import * as path from "node:path";
 import { buildAgent, type MiniPiRuntime } from "../orchestration/agent-factory.ts";
 import { createAgentLifecycle } from "./agent-lifecycle.ts";
-import type { Mode } from "../kernel/modes.ts";
+import type { Mode } from "../../framework/kernel/modes.ts";
 import {
 	loadCustomModels,
 	saveCustomModels,
@@ -31,7 +31,7 @@ import {
 } from "../foundation/custom-models.ts";
 import { sortAgentTools } from "../kernel/reasonix.ts";
 import { isContinuationInstruction } from "../kernel/task-checkpoint.ts";
-import type { ExternalDependenciesInput } from "../kernel/prompt-template.ts";
+import type { ExternalDependenciesInput } from "../../framework/kernel/prompt-template.ts";
 
 export interface AgentApiServerOptions {
 	/** 监听端口，0 表示由系统分配 */

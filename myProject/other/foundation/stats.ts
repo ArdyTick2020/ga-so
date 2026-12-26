@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { CacheBreakReason } from "../kernel/cache-layers.ts";
+import type { CacheBreakReason } from "../../framework/kernel/cache-layers.ts";
 
 export interface UsageRecord {
 	ts: string;

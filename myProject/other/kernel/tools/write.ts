@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import { resolvePath } from "../../foundation/fs-utils.ts";
-import type { ReadCache } from "../../foundation/cache.ts";
+import { resolvePath } from "../../../other/foundation/fs-utils.ts";
+import type { ReadCache } from "../../../other/foundation/cache.ts";
 
 export interface WriteParams {
 	path: string;

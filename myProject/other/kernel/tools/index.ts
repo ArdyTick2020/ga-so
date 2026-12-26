@@ -1,5 +1,5 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import type { ReadCache } from "../../foundation/cache.ts";
+import type { ReadCache } from "../../../other/foundation/cache.ts";
 import { createReadTool } from "./read.ts";
 import { createWriteTool } from "./write.ts";
 import { createEditTool } from "./edit.ts";

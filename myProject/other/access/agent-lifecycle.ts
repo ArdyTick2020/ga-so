@@ -15,7 +15,7 @@ import type { MiniPiRuntime } from "../orchestration/agent-factory.ts";
 import type { TaskCheckpointStore } from "../kernel/task-checkpoint.ts";
 import type { ReasonixEngine } from "../kernel/reasonix.ts";
 import type { AiExecutionLogger } from "../foundation/ai-logger.ts";
-import type { ExternalDependenciesInput } from "../kernel/prompt-template.ts";
+import type { ExternalDependenciesInput } from "../../framework/kernel/prompt-template.ts";
 import { isContinuationInstruction } from "../kernel/task-checkpoint.ts";
 
 const MAX_AUTO_CORRECTIONS = 2;

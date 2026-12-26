@@ -5,6 +5,7 @@
  * 绝对路径、`..` 片段都会被校验；它不能代替操作系统级隔离，但可以拦住
  * 模型常见的越界尝试（向上读父目录、改仓库其它文件）。
  */
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 
@@ -23,7 +24,20 @@ export function assertInside(root: string, target: string, label = "路径"): vo
 	if (!isInside(root, abs)) {
 		throw new Error(`${label}超出工作区范围: ${target}（允许范围: ${root}）`);
 	}
+	// 符号链接复核：路径已存在时展开真实目标再校验一层，
+	// 防止"工作区内软链指向区外文件"的绕过（词法校验看不见目标）。
+	try {
+		const realTarget = fs.realpathSync(abs);
+		const realRoot = fs.realpathSync(path.resolve(root));
+		if (!isInside(realRoot, realTarget)) {
+			throw new Error(`${label}超出工作区范围: ${target}（允许范围: ${root}，真实目标: ${realTarget}）`);
+		}
+	} catch (e) {
+		if (e instanceof Error && e.message.includes("允许范围")) throw e;
+		// 不存在/无权限实路径解析时按词法结论放行（后续工具自身会报不存在）
+	}
 }
+
 
 /** 从命令里提取可能是绝对路径的片段 */
 function absoluteTokens(command: string): string[] {

@@ -18,5 +18,5 @@
       "@earendil-works/pi-telemetry": ["../agent/vendor/telemetry/src/index.ts"]
     }
   },
-  "include": ["framework", "tools", "shares"]
+  "include": ["framework", "other", "tools", "shares"]
 }

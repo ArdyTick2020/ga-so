@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "tsx framework/access/main.ts",
-    "web": "tsx framework/access/server.ts",
-    "pi-agent": "tsx framework/access/pi-agent.ts"
+    "start": "tsx other/access/main.ts",
+    "web": "tsx other/access/server.ts",
+    "pi-agent": "tsx other/access/pi-agent.ts"
   }
 }
