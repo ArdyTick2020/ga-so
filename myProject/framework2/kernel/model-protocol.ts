@@ -142,6 +142,43 @@ export interface ModelError {
 }
 
 /**
+ * 模型请求重试策略（propmt-10 A7；请求级声明，由传输层执行）。
+ *
+ * 层级归属论证（规格 §5）：策略是**模型请求的执行词汇**——与 generation/toolChoice
+ * 同类的请求级配置（vendor 先例：pi-ai 把 maxRetries/maxRetryDelayMs 放在请求选项，
+ * types.ts:210）；语义是传输层职责（运行时执行），契约在此仅声明形状。
+ *
+ * 设计依据（规格 §3 行业研究）：
+ * - LangGraph RetryPolicy：maxAttempts / initialInterval / backoffFactor / maxInterval /
+ *   jitter / retryOn 谓词；opt-in（无策略不重试）；控制流错误永不重试；
+ * - pi-ai provider-retry：HTTP 状态分类（408/409/429/5xx 可重试，4xx 编程错误不重试）、
+ *   x-should-retry 头、abort signal 停止重试循环；
+ * - OpenAI/Anthropic SDK：客户端级 maxRetries 缺省 2。
+ *
+ * 与既有 task/plan retry 机制的关系：任务级重试（task schedule/plan policy）是宿主编排
+ * 机制，作用于工作流单元；本策略只作用于**单次模型请求的传输尝试**，不重复、不替代。
+ */
+export interface ModelRetryPolicy {
+	/** 总尝试次数上限（含首次）；缺省 1 = 不重试（opt-in，LangGraph 语义）。 */
+	readonly maxAttempts?: number;
+	/** 首次重试前等待毫秒；缺省 500。 */
+	readonly initialDelayMs?: number;
+	/** 指数退避因子；缺省 2（下一次等待 = 上次 × 因子，封顶 maxDelayMs）。 */
+	readonly backoffFactor?: number;
+	/** 单次等待上限毫秒；缺省 30_000。 */
+	readonly maxDelayMs?: number;
+	/** 抖动：等待时间在 [0, 计算值] 内随机；缺省 false（确定性优先）。 */
+	readonly jitter?: boolean;
+	/**
+	 * 可重试错误谓词（收到 ModelError 返回 true 才重试）；缺省 = 传输瞬时故障分类：
+	 * rate_limit / provider_error / network 可重试；invalid_request 仅当 HTTP 408/409
+	 * 可重试（pi-ai 语义）；authentication / quota / unsupported_capability / aborted
+	 * 永不重试（编程/凭据/配额/取消类——LangGraph「控制流永不重试」同构）。
+	 */
+	readonly retryOn?: (error: ModelError) => boolean;
+}
+
+/**
  * 模型请求（请求级配置；§7）。
  * - input：完整会话输入（Message Protocol 统一表示；系统指令以 system/developer
  *   消息进入 input——不设独立 instructions 字段，避免同一事实两个来源（§6.5 正交性；
@@ -165,6 +202,8 @@ export interface ModelRequest {
 	readonly structuredOutput?: JsonObject;
 	readonly reasoningEffort?: "minimal" | "low" | "medium" | "high";
 	readonly stream?: boolean;
+	/** 传输重试策略；缺省不重试（opt-in）。语义见 ModelRetryPolicy。 */
+	readonly retry?: ModelRetryPolicy;
 	readonly providerExtra?: ProviderExtra;
 }
 

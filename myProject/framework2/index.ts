@@ -24,7 +24,17 @@ export type {
 	ToolResult,
 	ToolResultSuccess,
 	ToolResultFailure,
+	ToolExecutionUpdate,
 } from "./kernel/tool-protocol.ts";
+export type {
+	ToolBatchMode,
+	ToolBatchPolicy,
+	ToolBatchOutcome,
+} from "./orchestration/tool-batch.ts";
+export type {
+	ToolCallGateDecision,
+	ToolExecutionHooks,
+} from "./access/tool-gate.ts";
 export type {
 	MessageRole,
 	TextPart,
@@ -52,6 +62,7 @@ export type {
 	ModelErrorCode,
 	ModelError,
 	ModelRequest,
+	ModelRetryPolicy,
 	ModelResponse,
 	ModelResponseFinished,
 	ModelResponseFailed,

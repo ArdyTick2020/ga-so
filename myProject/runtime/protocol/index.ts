@@ -55,6 +55,7 @@ export {
 	executeToolCall,
 	toolResultToMessage,
 	alwaysComplete,
+	protocolErrorPlaceholder,
 	type ToolEntrypoint,
 	type ToolEntrypointResult,
 	type CompletionDecision,
@@ -62,5 +63,7 @@ export {
 	type ToolHostImageContent,
 	type CompletionPolicy,
 	type ToolExecutionOptions,
+	type ToolUpdateEmit,
 } from "./tools.ts";
+export { runToolBatch } from "./tool-batch.ts";
 export { createAgentToolRegistry, createTaskStore, type AgentToolRegistryOptions } from "./agent-tools.ts";

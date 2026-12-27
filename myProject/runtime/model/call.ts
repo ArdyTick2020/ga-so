@@ -18,6 +18,7 @@ import type { JsonObject } from "../../framework2/foundation/json.ts";
 import type {
 	GenerationParams,
 	ModelRequest,
+	ModelRetryPolicy,
 	ModelResponse,
 	ModelResponseFailed,
 	ModelStreamEvent,
@@ -114,6 +115,50 @@ function failedResponse(error: ModelResponseFailed["error"], requestId: string |
 	};
 }
 
+/* ---------- 传输重试（propmt-10 A7；fw2 ModelRetryPolicy 的运行时执行） ---------- */
+
+/** 缺省可重试分类（传输瞬时故障；对齐 pi-ai provider-retry + LangGraph retryOn 缺省）：
+ * rate_limit / provider_error / network 可重试；invalid_request 仅 HTTP 408/409
+ * （pi-ai 语义）；authentication / quota / unsupported_capability / aborted 永不重试。 */
+function defaultRetryOnError(error: ModelResponseFailed["error"]): boolean {
+	if (error.code === "rate_limit" || error.code === "provider_error" || error.code === "network") return true;
+	if (error.code === "invalid_request") {
+		const status = (error.details as JsonObject | undefined)?.["httpStatus"];
+		return status === 408 || status === 409;
+	}
+	return false;
+}
+
+/** 策略求解（opt-in：无策略/缺省 maxAttempts=1 = 不重试）。 */
+function resolveRetry(policy: ModelRetryPolicy | undefined): {
+	maxAttempts: number;
+	retryOn: (error: ModelResponseFailed["error"]) => boolean;
+	initialDelayMs: number;
+	backoffFactor: number;
+	maxDelayMs: number;
+	jitter: boolean;
+} {
+	return {
+		maxAttempts: Math.max(1, Math.floor(policy?.maxAttempts ?? 1)),
+		retryOn: policy?.retryOn ?? defaultRetryOnError,
+		initialDelayMs: Math.max(0, policy?.initialDelayMs ?? 500),
+		backoffFactor: policy?.backoffFactor ?? 2,
+		maxDelayMs: Math.max(0, policy?.maxDelayMs ?? 30_000),
+		jitter: policy?.jitter === true,
+	};
+}
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 第 attempt 次失败后的退避等待（指数 + 封顶 + 可选抖动）。 */
+async function retryDelay(retry: ReturnType<typeof resolveRetry>, attempt: number): Promise<void> {
+	const raw = retry.initialDelayMs * Math.pow(retry.backoffFactor, attempt - 1);
+	const capped = Math.min(raw, retry.maxDelayMs);
+	await sleep(retry.jitter ? Math.random() * capped : capped);
+}
+
 /** 创建运行时模型（消费配置对象；一个配置节点一个句柄）。 */
 export function createRuntimeModel(configuration: ConfigurationLike, options: RuntimeModelOptions = {}): RuntimeModel {
 	const settings = configuration.getModel();
@@ -144,24 +189,67 @@ export function createRuntimeModel(configuration: ConfigurationLike, options: Ru
 		async call(request: ModelRequest): Promise<ModelResponse> {
 			const { request: prepared, ctx } = prepare(request, false);
 			const wire = adapter.toWireRequest(prepared, ctx);
-			let wireResponse: unknown;
-			try {
-				wireResponse = await transport.complete(wire);
-			} catch (err) {
-				if (isAgentError(err)) throw err; // 协议/配置类错误原样上抛（不吞）
-				return failedResponse(mapModelError(err, definition.id), request.requestId);
+			const retry = resolveRetry(prepared.retry);
+			for (let attempt = 1; ; attempt++) {
+				let wireResponse: unknown;
+				try {
+					wireResponse = await transport.complete(wire);
+				} catch (err) {
+					if (isAgentError(err)) throw err; // 协议/配置类错误原样上抛（不吞）
+					const error = mapModelError(err, definition.id);
+					// 重试条件：仍有尝试余量 && 谓词放行。非流式尝试失败 = 未获得响应，
+					// 不存在部分结果；重复请求风险限于计费侧效应（业界标准行为）。
+					if (attempt >= retry.maxAttempts || !retry.retryOn(error)) {
+						return failedResponse(error, request.requestId);
+					}
+					await retryDelay(retry, attempt);
+					continue;
+				}
+				return adapter.fromWireResponse(wireResponse, ctx); // wire 结构非法 → 阻断错误（集成缺陷）
 			}
-			return adapter.fromWireResponse(wireResponse, ctx); // wire 结构非法 → 阻断错误（集成缺陷）
 		},
 
 		async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
 			const { request: prepared, ctx } = prepare(request, true);
 			const wire = adapter.toWireRequest(prepared, ctx);
 			const assembler = adapter.createStreamAssembler(ctx);
+			const retry = resolveRetry(prepared.retry);
 			let responseId: string | undefined;
+
+			// 连接阶段：首个 wire 事件到达前可重试（尚未发出任何事件 → 无重复发送风险；
+			// 超时/中止语义：重试等待不可中止，消费方放弃迭代后至多重试至 maxAttempts）。
+			let iterator: AsyncIterator<unknown> | undefined;
+			for (let attempt = 1; ; attempt++) {
+				iterator = transport.stream(wire)[Symbol.asyncIterator]();
+				let first: IteratorResult<unknown>;
+				try {
+					first = await iterator.next();
+				} catch (err) {
+					if (isAgentError(err)) throw err;
+					const error = mapModelError(err, definition.id);
+					if (attempt >= retry.maxAttempts || !retry.retryOn(error)) {
+						yield { type: "response_failed", responseId: newResponseId(), requestId: request.requestId, error };
+						return;
+					}
+					await retryDelay(retry, attempt);
+					continue;
+				}
+				if (first.done !== true) {
+					for (const event of assembler.push(first.value)) {
+						if (event.type === "response_started") responseId = event.responseId;
+						yield event;
+					}
+				}
+				break;
+			}
+
+			// 流式阶段：首事件后不再重试（流已开始 → 重试会重复发送已发出的事件；
+			// 中断即失败，对齐 LangGraph「控制流/进行中的工作不自动重放」保守面）。
 			try {
-				for await (const wireEvent of transport.stream(wire)) {
-					for (const event of assembler.push(wireEvent)) {
+				while (true) {
+					const next = await iterator!.next();
+					if (next.done === true) break;
+					for (const event of assembler.push(next.value)) {
 						if (event.type === "response_started") responseId = event.responseId;
 						yield event;
 					}
