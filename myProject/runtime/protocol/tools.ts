@@ -85,6 +85,12 @@ export interface ToolEntrypoint {
 	readonly description: string;
 	/** 参数 JSON Schema（映射到 ToolDefinition.inputSchema）。 */
 	readonly parameters: unknown;
+	/**
+	 * 结构化输出的 JSON Schema（对齐 vendor AgentTool.outputSchema；映射到
+	 * ToolDefinition.outputSchema）。声明后成功结果的 structuredContent 应符合它。
+	 * 当前仓库 26 个工具均未声明——通道保留（Pi 能力对照 B1）。
+	 */
+	readonly outputSchema?: unknown;
 	execute(toolCallId: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<ToolEntrypointResult>;
 }
 
@@ -137,18 +143,38 @@ interface ToolRecord {
 	readonly completionPolicy: CompletionPolicy;
 }
 
+/** framework2 ToolName 文档化规范（kernel/tool-protocol.ts 注释：首字符 [A-Za-z_]，其余 [A-Za-z0-9._-]，总长 1–64）。 */
+const TOOL_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9._-]{0,63}$/;
+
 /** 工具注册表：识别 / 定义获取 / 查找 / 协议调用分发（§7.1 统一接入方式）。 */
 export class ToolRegistry {
 	private readonly tools = new Map<ToolName, ToolRecord>();
 
-	/** 注册工具入口（bin.ts 工厂产物）；重复工具名抛阻断错误（装配期缺陷）。 */
+	/**
+	 * 注册工具入口（bin.ts 工厂产物）。装配期 fail-fast（Pi 能力对照 B3）：
+	 * - 入口形态（name/execute）→ TOOL_INVALID_ENTRYPOINT；
+	 * - 工具名不符合 framework2 ToolName 文档化规范 → TOOL_INVALID_ENTRYPOINT；
+	 * - 参数 Schema 无法编译 → TOOL_SCHEMA_INVALID（pi-schema 试编译，替代原先
+	 *   「首次执行才暴露」的延迟失败）；
+	 * - 重复工具名 → TOOL_DUPLICATE_NAME。
+	 */
 	register(entrypoint: ToolEntrypoint, options: { completionPolicy?: CompletionPolicy } = {}): void {
 		const name = entrypoint?.name;
 		if (typeof name !== "string" || name.length === 0 || typeof entrypoint.execute !== "function") {
 			throw fatal("tool", "TOOL_INVALID_ENTRYPOINT", "工具入口不合法（缺少 name 或 execute）。", { path: name });
 		}
+		if (!TOOL_NAME_PATTERN.test(name)) {
+			throw fatal("tool", "TOOL_INVALID_ENTRYPOINT", `工具名不符合规范：${name}（framework2 ToolName：首字符 [A-Za-z_]，其余 [A-Za-z0-9._-]，总长 1–64）。`, {
+				path: name,
+			});
+		}
 		if (this.tools.has(name)) {
 			throw fatal("tool", "TOOL_DUPLICATE_NAME", `工具名重复注册：${name}。`, { path: name, hint: "同一工具名只能注册一次。" });
+		}
+		try {
+			getValidator(entrypoint.parameters);
+		} catch (err) {
+			throw fatal("tool", "TOOL_SCHEMA_INVALID", `工具 ${name} 的参数 Schema 无法编译：${String(err)}`, { path: name });
 		}
 		this.tools.set(name, { entrypoint, completionPolicy: options.completionPolicy ?? alwaysComplete });
 	}
@@ -169,14 +195,15 @@ export class ToolRegistry {
 		return record === undefined ? undefined : { entrypoint: record.entrypoint, completionPolicy: record.completionPolicy };
 	}
 
-	/** 全部工具的协议定义（供 ModelRequest.tools 使用；label → title 保全）。 */
+	/** 全部工具的协议定义（供 ModelRequest.tools 使用；label → title、outputSchema 透传保全）。 */
 	definitions(): ToolDefinition[] {
 		return [...this.tools.values()].map(({ entrypoint }) => ({
 			name: entrypoint.name,
 			...(entrypoint.label !== undefined ? { title: entrypoint.label } : {}),
 			description: entrypoint.description,
 			inputSchema: entrypoint.parameters as JsonSchema,
-				}));
+			...(entrypoint.outputSchema !== undefined ? { outputSchema: entrypoint.outputSchema as JsonSchema } : {}),
+		}));
 	}
 }
 
@@ -199,13 +226,14 @@ function invalidArgumentsFailure(callId: ToolCallId, toolName: ToolName, message
 }
 
 /** 执行失败响应（统一出口；content 携带面向模型的非结构化错误说明）。 */
-function failureResult(callId: ToolCallId, code: ToolErrorCode, message: string, details?: JsonValue): ToolResult {
+function failureResult(callId: ToolCallId, code: ToolErrorCode, message: string, details?: JsonValue, providerExtra?: Record<string, JsonValue>): ToolResult {
 	return {
 		callId,
 		status: "failure",
 		completion: "complete",
 		content: [{ type: "text", text: message }],
 		error: { code, message, ...(details !== undefined ? { details } : {}) },
+		...(providerExtra !== undefined && Object.keys(providerExtra).length > 0 ? { providerExtra } : {}),
 	};
 }
 
@@ -264,7 +292,10 @@ function detailsToExtra(details: unknown): JsonValue {
  * - 未注册工具：抛 AgentError（协议层拒绝，不产生 ToolResult——fw2/MCP 分层）；
  * - 参数校验失败：ToolResultFailure(invalid_arguments)，message 含逐字段路径；
  * - 工具执行成功：ToolResultSuccess（completion 由注册方策略裁决）；
- * - 工具抛错 / isError 自声明：ToolResultFailure（绝不伪装成成功）。
+ * - 工具抛错 / isError 自声明：ToolResultFailure（绝不伪装成成功；isError 路径的
+ *   details 经 providerExtra 保全——vendor「details kept」语义的 fw2 承载）；
+ * - 全部执行路径在 providerExtra.durationMs 记录耗时（对齐 vendor
+ *   AgentToolCallOutcome.durationMs；校验阶段失败不计时——工具未运行）。
  */
 export async function executeToolCall(registry: ToolRegistry, call: ToolCall, options: ToolExecutionOptions = {}): Promise<ToolResult> {
 	const record = registry.resolve(call.name);
@@ -292,24 +323,37 @@ export async function executeToolCall(registry: ToolRegistry, call: ToolCall, op
 		throw fatal("tool", "TOOL_SCHEMA_INVALID", `工具 ${call.name} 的参数 Schema 无法编译：${String(err)}`, { path: call.name });
 	}
 
-	// 2) 执行 bin.ts 产物
+	// 2) 执行 bin.ts 产物（计时对齐 vendor AgentToolCallOutcome.durationMs——工具未运行时缺省）
+	const startedAt = performance.now();
 	let result: ToolEntrypointResult;
 	try {
 		result = await record.entrypoint.execute(call.callId, params, options.signal);
 	} catch (err) {
+		const durationMs = Math.round(performance.now() - startedAt);
 		const { code, details } = classifyToolError(err);
 		const shape = errorShape(err);
-		return failureResult(call.callId, code, shape.message, details);
+		return failureResult(call.callId, code, shape.message, details, { durationMs });
 	}
+	const durationMs = Math.round(performance.now() - startedAt);
 
 	// 3) 结果映射（isError 自声明 → failure；其余 → success + completion 策略）
+	// 失败路径同样保全 details（对齐 vendor 语义「details kept for the UI and programmatic
+	// callers」，经 fw2 ToolResultFailure.providerExtra 承载；structuredContent 仍不进入
+	// 失败结果——fw2/MCP 规则更严：failure MUST NOT 含 structured）。
 	const content = toProtocolContent(result.content);
+	const detailsExtra = detailsToExtra(result.details);
 	if (result.isError === true) {
-		return failureResult(call.callId, "execution_failed", content.map((c) => (c.type === "text" ? c.text : "[图片内容]")).join("\n") || "工具报告执行失败。");
+		return failureResult(
+			call.callId,
+			"execution_failed",
+			content.map((c) => (c.type === "text" ? c.text : "[图片内容]")).join("\n") || "工具报告执行失败。",
+			undefined,
+			{ details: detailsExtra, durationMs },
+		);
 	}
 	const decision: CompletionDecision = record.completionPolicy(result.details);
 	const completion: ToolResultCompletion = decision.completion;
-	const extra: Record<string, JsonValue> = { details: detailsToExtra(result.details) };
+	const extra: Record<string, JsonValue> = { details: detailsExtra, durationMs };
 	return {
 		callId: call.callId,
 		status: "success",

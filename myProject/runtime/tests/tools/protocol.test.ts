@@ -77,6 +77,84 @@ test("注册表：重复注册抛阻断错误；非法入口抛错", () => {
 	});
 });
 
+test("注册期 fail-fast：工具名不符合 framework2 ToolName 规范即拒绝（不再等首次调用）", () => {
+	const registry = new ToolRegistry();
+	for (const bad of ["1abc", "bad name", "工具", "a".repeat(65)]) {
+		assert.throws(() => registry.register(fixtureTool(bad)), (err: unknown) => {
+			assert.equal(isAgentError(err), true);
+			if (isAgentError(err)) {
+				assert.equal(err.code, "TOOL_INVALID_ENTRYPOINT");
+				assert.match(err.message, /规范|ToolName/);
+			}
+			return true;
+		});
+	}
+	// 合法边界（fw2 规范：点号/连字符/数字允许；64 字符上限）
+	const ok = new ToolRegistry();
+	ok.register(fixtureTool("a.b-c_d9"));
+	ok.register(fixtureTool("x".repeat(64)));
+	assert.deepEqual(ok.names().length, 2);
+});
+
+test("注册期 fail-fast：参数 Schema 无法编译即拒绝（TOOL_SCHEMA_INVALID 提前到装配期）", () => {
+	const registry = new ToolRegistry();
+	assert.throws(() => registry.register(fixtureTool("badSchema", { schema: 42 })), (err: unknown) => {
+		assert.equal(isAgentError(err), true);
+		if (isAgentError(err)) {
+			assert.equal(err.code, "TOOL_SCHEMA_INVALID");
+			assert.match(err.message, /无法编译/);
+		}
+		return true;
+	});
+});
+
+test("outputSchema 定义透传（B1）：声明 → definitions 携带；未声明 → 不虚构", () => {
+	const registry = new ToolRegistry();
+	registry.register(
+		fixtureTool("withOut", { schema: { type: "object", properties: { x: { type: "number" } }, required: ["x"] }, outputSchema: { type: "object", properties: { total: { type: "number" } } } }),
+	);
+	registry.register(fixtureTool("noOut"));
+	const defs = registry.definitions();
+	const withDef = defs.find((d) => d.name === "withOut");
+	assert.deepEqual(withDef?.outputSchema, { type: "object", properties: { total: { type: "number" } } });
+	assert.equal(defs.find((d) => d.name === "noOut")?.outputSchema, undefined);
+});
+
+test("失败路径 details 保全（B2）：isError 自声明的 details 经 providerExtra 保留（vendor「details kept」语义）", async () => {
+	const registry = new ToolRegistry();
+	registry.register(
+		fixtureTool("selffail2", { execute: async () => ({ content: [{ type: "text", text: "目标只读" }], details: { path: "/etc/hosts", attempted: true }, isError: true }) }),
+	);
+	const result = await executeToolCall(registry, call("selffail2", { x: 1 }));
+	assert.equal(result.status, "failure");
+	if (result.status === "failure") {
+		assert.equal(result.error.code, "execution_failed");
+		assert.deepEqual(result.providerExtra?.["details"], { path: "/etc/hosts", attempted: true });
+		assert.equal("structured" in result, false); // fw2/MCP：failure 不携带 structured
+	}
+});
+
+test("durationMs 观测（B4）：成功/抛错路径均记录耗时（数值毫秒）；校验失败不计时", async () => {
+	const registry = new ToolRegistry();
+	registry.register(fixtureTool("timing", { execute: async () => { await new Promise((r) => setTimeout(r, 25)); return { content: [{ type: "text", text: "ok" }] }; } }));
+	registry.register(fixtureTool("boomTiming", { execute: async () => { throw new Error("x"); } }));
+	const okResult = await executeToolCall(registry, call("timing", { x: 1 }, "c1"));
+	assert.equal(okResult.status, "success");
+	if (okResult.status === "success") {
+		const d = okResult.providerExtra?.["durationMs"];
+		assert.equal(typeof d, "number");
+		assert.ok((d as number) >= 20, `耗时记录异常：${String(d)}`);
+	}
+	const boom = await executeToolCall(registry, call("boomTiming", { x: 1 }, "c2"));
+	assert.equal(boom.status, "failure");
+	if (boom.status === "failure") {
+		assert.equal(typeof boom.providerExtra?.["durationMs"], "number");
+	}
+	const invalid = await executeToolCall(registry, call("timing", {}, "c3")); // 缺必填 → 校验失败
+	assert.equal(invalid.status, "failure");
+	assert.equal(invalid.providerExtra, undefined); // 工具未运行，无耗时
+});
+
 test("默认装配：8 包 26 工具全部注册，定义完整（read 的 path Schema 在位）", () => {
 	const dir = mkdtemp();
 	try {
