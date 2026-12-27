@@ -32,6 +32,7 @@ import type {
 	JsonSchema,
 	ToolCall,
 	ToolDefinition,
+	ToolExecutionUpdate,
 	ToolError,
 	ToolErrorCode,
 	ToolName,
@@ -40,6 +41,7 @@ import type {
 	ToolResultContent,
 } from "../../framework2/kernel/tool-protocol.ts";
 import type { ToolResultMessage } from "../../framework2/kernel/message-protocol.ts";
+import type { ToolExecutionHooks, ToolCallGateDecision } from "../../framework2/access/tool-gate.ts";
 
 /** 完整性裁决：由注册方依据工具明细（截断/超时/续取标记）给出（运行时策略词汇）。 */
 export interface CompletionDecision {
@@ -91,8 +93,24 @@ export interface ToolEntrypoint {
 	 * 当前仓库 26 个工具均未声明——通道保留（Pi 能力对照 B1）。
 	 */
 	readonly outputSchema?: unknown;
-	execute(toolCallId: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<ToolEntrypointResult>;
+	/**
+	 * 重放声明（propmt-10 A4；映射到 ToolDefinition.replay）。缺省未声明——
+	 * 恢复编排须按保守语义处理（视为 never）。当前 26 个工具均未声明：通道保留。
+	 */
+	readonly replay?: "never" | "safe";
+	/**
+	 * 进度更新回调（propmt-10 A1；execute 第 4 参，对齐 vendor onUpdate）。
+	 * 缺省未提供——工具不得假设存在；提供时工具可在执行期间分次上报**部分结果**
+	 * （vendor AgentToolResult 形状：content/details，AgentToolUpdateCallback 相容）。
+	 * 参数刻意收窄为 unknown 敞口：本机制层不假设上报形状，转换在 executeToolCall
+	 * 统一进行（partial → ToolExecutionUpdate）；瞬态观察，最终事实以返回的
+	 * ToolEntrypointResult 为准。
+	 */
+	execute(toolCallId: string, params: Record<string, unknown>, signal?: AbortSignal, onUpdate?: ToolUpdateEmit): Promise<ToolEntrypointResult>;
 }
+
+/** 进度更新回调（execute 第 4 参；vendor AgentToolUpdateCallback 的结构相容敞口）。 */
+export type ToolUpdateEmit = (partial: unknown) => void;
 
 /** 完整性裁决：由注册方依据工具明细（截断/超时/续读标记）给出。 */
 export type CompletionPolicy = (details: unknown) => CompletionDecision;
@@ -203,6 +221,7 @@ export class ToolRegistry {
 			description: entrypoint.description,
 			inputSchema: entrypoint.parameters as JsonSchema,
 			...(entrypoint.outputSchema !== undefined ? { outputSchema: entrypoint.outputSchema as JsonSchema } : {}),
+			...(entrypoint.replay !== undefined ? { replay: entrypoint.replay } : {}),
 		}));
 	}
 }
@@ -212,6 +231,18 @@ export class ToolRegistry {
 export interface ToolExecutionOptions {
 	/** 中止信号（透传给支持取消的工具，如 read/grep/glob/pfetch/task）。 */
 	signal?: AbortSignal;
+	/**
+	 * 工具执行钩子（propmt-10 A3，fw2 Access 契约的运行时承载）：执行前门禁
+	 * （beforeToolCall，block 即不执行）与执行后处理（afterToolCall，可替换结果；
+	 * 仅「实际执行过」的定案会经过 after——校验失败/门禁阻止/中止占位不触发）。
+	 */
+	hooks?: ToolExecutionHooks;
+	/**
+	 * 进度更新观察者（propmt-10 A1）：工具执行期间的瞬态更新经此转发（盖戳
+	 * callId/seq 后）；唯一终态 ToolResult 定案后到达的迟到更新被丢弃（对齐
+	 * vendor acceptingUpdates 语义）。更新不进入 Message Protocol。
+	 */
+	onUpdate?: (update: ToolExecutionUpdate) => void;
 }
 
 /** 参数校验失败（执行层错误 → ToolResult，框架契约：failure + invalid_arguments）。 */
@@ -222,6 +253,22 @@ function invalidArgumentsFailure(callId: ToolCallId, toolName: ToolName, message
 		completion: "complete",
 		content: [{ type: "text", text: message }],
 		error: { code: "invalid_arguments", message: `工具 ${toolName} 的参数不合法：${message}` },
+	};
+}
+
+/**
+ * 协议级拒绝的批次占位结果（runtime/protocol/tool-batch.ts 专用）：fw2 规定未知工具
+ * 不产生 ToolResult，但批次全总性要求每个调用有落点——由编排层显式转换并标记
+ * protocolError，与执行边界语义并存不悖。
+ */
+export function protocolErrorPlaceholder(call: ToolCall, message: string): ToolResult {
+	return {
+		callId: typeof call.callId === "string" && call.callId.length > 0 ? call.callId : "",
+		status: "failure",
+		completion: "complete",
+		content: [{ type: "text", text: message }],
+		error: { code: "execution_failed", message },
+		providerExtra: { protocolError: true },
 	};
 }
 
@@ -295,7 +342,11 @@ function detailsToExtra(details: unknown): JsonValue {
  * - 工具抛错 / isError 自声明：ToolResultFailure（绝不伪装成成功；isError 路径的
  *   details 经 providerExtra 保全——vendor「details kept」语义的 fw2 承载）；
  * - 全部执行路径在 providerExtra.durationMs 记录耗时（对齐 vendor
- *   AgentToolCallOutcome.durationMs；校验阶段失败不计时——工具未运行）。
+ *   AgentToolCallOutcome.durationMs；校验阶段失败不计时——工具未运行）；
+ * - 执行前门禁（hooks.beforeToolCall，block → 不执行、直接失败结果）与执行后
+ *   处理（hooks.afterToolCall，可替换结果）——A3 治理通道，见 ToolExecutionOptions；
+ * - 进度更新通道（execute 第 4 参 onUpdate）：执行边界统一盖戳 callId/seq 并转发
+ *   给观察者；终态定案后关闭，迟到更新丢弃（A1，对齐 vendor acceptingUpdates）。
  */
 export async function executeToolCall(registry: ToolRegistry, call: ToolCall, options: ToolExecutionOptions = {}): Promise<ToolResult> {
 	const record = registry.resolve(call.name);
@@ -323,17 +374,55 @@ export async function executeToolCall(registry: ToolRegistry, call: ToolCall, op
 		throw fatal("tool", "TOOL_SCHEMA_INVALID", `工具 ${call.name} 的参数 Schema 无法编译：${String(err)}`, { path: call.name });
 	}
 
-	// 2) 执行 bin.ts 产物（计时对齐 vendor AgentToolCallOutcome.durationMs——工具未运行时缺省）
+	// 2) 执行前门禁（A3）：block → 不执行、不计时，直接失败结果（OpenAI guardrail /
+	//    Pi beforeToolCall 生命周期；钩子异常按契约视为阻止，避免失控放行）
+	if (options.hooks?.beforeToolCall !== undefined) {
+		const definition: ToolDefinition = {
+			name: record.entrypoint.name,
+			...(record.entrypoint.label !== undefined ? { title: record.entrypoint.label } : {}),
+			description: record.entrypoint.description,
+			inputSchema: record.entrypoint.parameters as JsonSchema,
+			...(record.entrypoint.outputSchema !== undefined ? { outputSchema: record.entrypoint.outputSchema as JsonSchema } : {}),
+			...(record.entrypoint.replay !== undefined ? { replay: record.entrypoint.replay } : {}),
+		};
+		let gate: ToolCallGateDecision;
+		try {
+			gate = (await options.hooks.beforeToolCall(call, definition)) ?? { action: "allow" };
+		} catch (err) {
+			gate = { action: "block", reason: `门禁钩子异常，按契约默认阻止：${String(err)}` };
+		}
+		if (gate.action === "block") {
+			return failureResult(call.callId, "execution_failed", gate.reason ?? `工具 ${call.name} 的调用被门禁阻止。`, undefined, { blocked: true });
+		}
+	}
+
+	// 3) 执行 bin.ts 产物（计时对齐 vendor AgentToolCallOutcome.durationMs——工具未运行时缺省）
+	//    进度更新发射器（A1）：盖戳 callId/seq 转发；空更新忽略；终态定案后关闭。
+	const forwardUpdate = options.onUpdate;
+	let updateSeq = 0;
+	let updatesOpen = forwardUpdate !== undefined;
+	const onUpdate: ToolUpdateEmit | undefined =
+		forwardUpdate === undefined
+			? undefined
+			: (partial: unknown) => {
+					if (!updatesOpen) return; // 迟到更新：终态已定案，丢弃（vendor acceptingUpdates 语义）
+					const update = partialToUpdate(partial);
+					if (update === undefined) return; // 空更新（无可观察内容）
+					updateSeq += 1;
+					forwardUpdate({ callId: call.callId, seq: updateSeq, ...update });
+				};
 	const startedAt = performance.now();
 	let result: ToolEntrypointResult;
 	try {
-		result = await record.entrypoint.execute(call.callId, params, options.signal);
+		result = await record.entrypoint.execute(call.callId, params, options.signal, onUpdate);
 	} catch (err) {
+		updatesOpen = false;
 		const durationMs = Math.round(performance.now() - startedAt);
 		const { code, details } = classifyToolError(err);
 		const shape = errorShape(err);
-		return failureResult(call.callId, code, shape.message, details, { durationMs });
+		return applyAfterHook(options.hooks, call, failureResult(call.callId, code, shape.message, details, { durationMs }));
 	}
+	updatesOpen = false;
 	const durationMs = Math.round(performance.now() - startedAt);
 
 	// 3) 结果映射（isError 自声明 → failure；其余 → success + completion 策略）
@@ -343,18 +432,19 @@ export async function executeToolCall(registry: ToolRegistry, call: ToolCall, op
 	const content = toProtocolContent(result.content);
 	const detailsExtra = detailsToExtra(result.details);
 	if (result.isError === true) {
-		return failureResult(
+		return applyAfterHook(options.hooks, call, failureResult(
 			call.callId,
 			"execution_failed",
 			content.map((c) => (c.type === "text" ? c.text : "[图片内容]")).join("\n") || "工具报告执行失败。",
 			undefined,
-			{ details: detailsExtra, durationMs },
+				{ details: detailsExtra, durationMs },
+			),
 		);
 	}
 	const decision: CompletionDecision = record.completionPolicy(result.details);
 	const completion: ToolResultCompletion = decision.completion;
 	const extra: Record<string, JsonValue> = { details: detailsExtra, durationMs };
-	return {
+	return applyAfterHook(options.hooks, call, {
 		callId: call.callId,
 		status: "success",
 		completion,
@@ -363,7 +453,44 @@ export async function executeToolCall(registry: ToolRegistry, call: ToolCall, op
 		...(completion === "partial" && decision.moreAvailable !== undefined ? { moreAvailable: decision.moreAvailable } : {}),
 		...(completion === "partial" && decision.moreAvailable === true && decision.continuation !== undefined ? { continuation: decision.continuation } : {}),
 		providerExtra: extra,
+	});
+}
+
+/** vendor 部分结果 → fw2 ToolExecutionUpdate 主体（防御式收窄；非对象/空载荷 → undefined）。 */
+function partialToUpdate(partial: unknown): Omit<ToolExecutionUpdate, "callId" | "seq"> | undefined {
+	if (typeof partial !== "object" || partial === null) return undefined;
+	const shape = partial as { content?: unknown; details?: unknown };
+	const content = partialToProtocolContent(shape.content);
+	const details = "details" in shape && shape.details !== undefined ? detailsToExtra(shape.details) : undefined;
+	if (content.length === 0 && details === undefined) return undefined;
+	return {
+		...(content.length > 0 ? { content } : {}),
+		...(details !== undefined ? { providerExtra: { details } } : {}),
 	};
+}
+
+/** 未知载荷 → 协议内容块（只接受 text/image 形状，其余跳过——瞬态观察不容错失败）。 */
+function partialToProtocolContent(raw: unknown): readonly ToolResultContent[] {
+	if (!Array.isArray(raw)) return [];
+	const mapped: ToolResultContent[] = [];
+	for (const block of raw) {
+		if (typeof block !== "object" || block === null) continue;
+		const b = block as { type?: unknown; text?: unknown; mimeType?: unknown; data?: unknown };
+		if (b.type === "text" && typeof b.text === "string") mapped.push({ type: "text", text: b.text });
+		else if (b.type === "image" && typeof b.mimeType === "string" && typeof b.data === "string") mapped.push({ type: "image", mediaType: b.mimeType, data: b.data });
+	}
+	return mapped;
+}
+
+/** 执行后钩子（A3）：仅「实际执行过」的定案会经过；替换为浅替换（缺省保持原结果）；
+ * 钩子异常按契约忽略并保留原结果——钩子缺陷不得吞掉工具的既成事实。 */
+async function applyAfterHook(hooks: ToolExecutionHooks | undefined, call: ToolCall, result: ToolResult): Promise<ToolResult> {
+	if (hooks?.afterToolCall === undefined) return result;
+	try {
+		return (await hooks.afterToolCall(call, result)) ?? result;
+	} catch {
+		return result;
+	}
 }
 
 /* ---------- ToolResult → Message Protocol ---------- */

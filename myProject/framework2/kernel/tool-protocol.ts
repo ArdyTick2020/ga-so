@@ -99,6 +99,16 @@ export interface ToolDefinition {
 	readonly description: string;
 	readonly inputSchema: JsonSchema;
 	readonly outputSchema?: JsonSchema;
+	/**
+	 * 重放策略（propmt-10 A4；Pi AgentTool.replay 对应物）：
+	 * - "safe"：效果幂等（或可安全重放）——恢复编排可在「意图已持久化、结果未知」
+	 *   的中断场景自动重放本工具；
+	 * - "never"：绝不自动重放（外部副作用不可撤回等）；
+	 * - 缺省：未声明（恢复编排必须保守处理，视为 never）。
+	 * 语义依据：LangGraph「重试/恢复 = at-least-once，副作用幂等性由应用保证」；
+	 * 声明本身不改变执行行为——消费方是恢复/编排层（未来职责）。
+	 */
+	readonly replay?: "never" | "safe";
 	readonly providerExtra?: ProviderExtra;
 }
 
@@ -228,5 +238,30 @@ export interface ToolResultFailure {
 	readonly content: readonly ToolResultContent[];
 	/** 失败原因；message 应包含模型可自纠正的信息。 */
 	readonly error: ToolError;
+	readonly providerExtra?: ProviderExtra;
+}
+
+/**
+ * 工具执行过程更新（propmt-10 A1；MCP progress notification / Pi onUpdate 事件的
+ * 协议化对应物）：工具执行期间向宿主发出的**瞬态**进度观察。
+ *
+ * - callId：关联的 ToolCall（与 ToolResult.callId 同一标识空间）；
+ * - seq：本次调用内单调递增的序号（从 1 开始）——同一调用的更新顺序依据；
+ *   终态 ToolResult 之后再到达的更新必须被宿主丢弃（迟到更新不合法）；
+ * - content：可选的部分产出（与 ToolResultContent 同构；可分多次发送）；
+ * - progress：可选的数值进度（current 必填；total 可选——总量未知时只报步进；
+ *   message 为人类可读的进度说明）；
+ * - providerExtra：可选的来源特定信息（与 ToolResult 同语义）。
+ *
+ * 语义边界：更新是**观察**，不是结果——最终事实以唯一终态 ToolResult 为准；
+ * 更新不进入 Message Protocol（会话消息保持模型最小事实），宿主展示属 UI 职责。
+ */
+
+/** 工具执行过程更新（瞬态观察；最终事实以终态 ToolResult 为准，见上注）。 */
+export interface ToolExecutionUpdate {
+	readonly callId: ToolCallId;
+	readonly seq: number;
+	readonly content?: readonly ToolResultContent[];
+	readonly progress?: { readonly current: number; readonly total?: number; readonly message?: string };
 	readonly providerExtra?: ProviderExtra;
 }
